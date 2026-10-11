@@ -1,0 +1,21 @@
+
+# Ambiente virtual Python
+.venv/
+venv/
+
+# Cache e arquivos temporários
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Chaves e configurações locais
+.env
+.env.*
+
+# Permitir o arquivo de exemplo
+!.env.example
+
+# Configurações locais do editor
+.vscode/
