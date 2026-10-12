@@ -1,0 +1,43 @@
+[
+  {
+    "id": "TASK-001",
+    "title": "Cadastro Inicial de Máquina",
+    "description": "Validar o registo de uma nova máquina no sistema e verificar se o seu estado inicial é configurado corretamente.",
+    "requirements": [
+      "Máquina recém-cadastrada. Início de Status: ATIVA",
+      "Possíveis Status: ATIVA, MANUTENCAO e INATIVA",
+      "Rotas protegidas devem ser autenticadas por tokens"
+    ],
+    "complexity": "low",
+    "test_type": "api",
+    "expected_behavior": "Máquina criada com sucesso. Sistema retorna o estado ATIVA no payload de resposta."
+  },
+  {
+    "id": "TASK-002",
+    "title": "Criação de Ordem de Produção",
+    "description": "Teste de criação de uma ordem de produção associada a um produto e a uma máquina válidos da empresa autenticada.",
+    "requirements": [
+      "Criação que exige um produto, uma máquina e uma quantidade válida.",
+      "O produto e a máquina devem pertencer à empresa autenticada.",
+      "A máquina precisa estar com status ATIVA.",
+      "Uma nova ordem inicia com status PENDENTE."
+    ],
+    "complexity": "medium",
+    "test_type": "api",
+    "expected_behavior": "A ordem de produção é criada com sucesso, vinculada à empresa correta e com o estado inicial PENDENTE."
+  },
+  {
+    "id": "TASK-003",
+    "title": "Falhas em Máquinas e Restrições de Estado",
+    "description": "Validação do fluxo em que o registo de uma falha altera a máquina para manutenção, bloqueia novas ordens e verifica a recuperação condicional do estado.",
+    "requirements": [
+      "O registro de uma falha exige máquina, descrição e severidade.",
+      "O registro de uma falha coloca a máquina em MANUTENCAO.",
+      "Uma máquina precisa estar ativa para ser utilizada em uma nova ordem de produção.",
+      "Ao resolver uma falha, a máquina retorna para ATIVA somente se não houver outras falhas em aberto."
+    ],
+    "complexity": "high",
+    "test_type": "api",
+    "expected_behavior": "O registo de falha coloca a máquina em MANUTENCAO e impede a criação de ordens. A máquina só regressa a ATIVA após a resolução da falha, desde que não existam outras pendências."
+  }
+]
