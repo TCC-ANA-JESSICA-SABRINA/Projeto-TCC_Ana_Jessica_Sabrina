@@ -1,0 +1,60 @@
+
+from time import perf_counter
+from typing import Any
+
+from app.strategies.base import BaseStrategy
+
+
+class AgenticStrategy(BaseStrategy):
+    """Gera testes e os aprimora usando feedback da execução."""
+
+    def __init__(self, max_iterations: int = 3):
+        if isinstance(max_iterations, bool) or not isinstance(max_iterations, int):
+            raise TypeError("max_iterations deve ser um inteiro.")
+        if max_iterations < 1:
+            raise ValueError("max_iterations deve ser pelo menos 1.")
+
+        self.max_iterations = max_iterations
+
+    def generate(
+        self,
+        task: dict[str, Any],
+        client: Any,
+        execute_tests: Any,
+    ) -> dict[str, Any]:
+        inicio = perf_counter()
+        chamadas = []
+        feedback = None
+        testes = None
+
+        for iteracao in range(self.max_iterations):
+            inicio_chamada = perf_counter()
+
+            resposta = client.generate(
+                task=task,
+                previous_tests=testes,
+                execution_feedback=feedback,
+            )
+
+            duracao = perf_counter() - inicio_chamada
+
+            chamadas.append({
+                "duration_seconds": duracao,
+                "input_tokens": resposta.get("input_tokens", 0),
+                "output_tokens": resposta.get("output_tokens", 0),
+            })
+
+            testes = resposta["generated_tests"]
+            resultado_execucao = execute_tests(testes)
+
+            if resultado_execucao.get("success", False):
+                break
+
+            feedback = resultado_execucao
+
+        return {
+            "generated_tests": testes,
+            "iterations": len(chamadas),
+            "calls": chamadas,
+            "duration_seconds": perf_counter() - inicio,
+        }
