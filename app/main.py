@@ -6,13 +6,82 @@ def exibir_menu():
     print("0. Sair")
 
 
+def _selecionar_opcao(opcoes: list[str], titulo: str) -> str:
+    print(f"\n{titulo}:")
+    for i, item in enumerate(opcoes, 1):
+        print(f"  {i}. {item}")
+    while True:
+        entrada = input("Escolha: ").strip()
+        if entrada.isdigit() and 1 <= int(entrada) <= len(opcoes):
+            return opcoes[int(entrada) - 1]
+        print("Opção inválida. Tente novamente.")
+
+
+def _executar_experimento():
+    from app.config import MODELOS, obter_chave_api
+    from app.experiment.runner import executar_experimento
+    from app.llm import criar_cliente
+    from app.tasks.task_loader import load_tasks
+
+    provedor = _selecionar_opcao(
+        list(MODELOS.keys()), "Provedores disponíveis"
+    )
+    model = MODELOS[provedor]
+    print(f"  Modelo selecionado: {model}")
+
+    estrategia = _selecionar_opcao(
+        ["single-shot", "agentic"], "Estratégias disponíveis"
+    )
+
+    print("\nCarregando tarefas...")
+    try:
+        tasks = load_tasks()
+    except Exception as exc:
+        print(f"Erro ao carregar tarefas: {exc}")
+        return
+    print(f"{len(tasks)} tarefa(s) carregada(s).")
+
+    try:
+        api_key = obter_chave_api(provedor)
+    except RuntimeError as exc:
+        print(f"\nConfiguração ausente: {exc}")
+        return
+
+    try:
+        client = criar_cliente(provedor, api_key, model)
+    except ImportError as exc:
+        print(f"\nDependência não instalada: {exc}")
+        return
+
+    print(f"\nExecutando {estrategia} com {model}...")
+    for task in tasks:
+        print(f"\n  [{task['id']}] {task['title']}")
+        try:
+            resultado = executar_experimento(task, client, model, estrategia)
+            print(
+                f"  ✓  tokens={resultado['total_tokens']} | "
+                f"custo={resultado['estimated_cost']} USD | "
+                f"duração={resultado['duration_seconds']:.2f}s"
+            )
+        except Exception as exc:
+            print(f"  ✗  Erro: {exc}")
+
+    print("\nExperimento concluído. Resultados salvos em results/")
+
+
 def main():
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+    except ImportError:
+        pass  # python-dotenv opcional; variáveis podem vir do ambiente do SO
+
     while True:
         exibir_menu()
         opcao = input("Escolha uma opção: ").strip()
 
         if opcao == "1":
-            print("\nA execução dos experimentos será implementada aqui.")
+            _executar_experimento()
 
         elif opcao == "2":
             print("\nA consulta dos resultados será implementada aqui.")

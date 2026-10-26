@@ -12,6 +12,7 @@ class SingleShotStrategy(BaseStrategy):
         self,
         task: dict[str, Any],
         client: Any,
+        execute_tests=None,
     ) -> dict[str, Any]:
         inicio = perf_counter()
 

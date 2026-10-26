@@ -1,6 +1,5 @@
-
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Callable
 
 
 class BaseStrategy(ABC):
@@ -11,6 +10,7 @@ class BaseStrategy(ABC):
         self,
         task: dict[str, Any],
         client: Any,
+        execute_tests: Callable | None = None,
     ) -> dict[str, Any]:
-        """Gera testes a partir de uma tarefa usando um cliente LLM."""
+        """Gera testes usando a estratégia selecionada."""
         raise NotImplementedError

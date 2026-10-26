@@ -1,6 +1,6 @@
 
 from time import perf_counter
-from typing import Any
+from typing import Any, Callable
 
 from app.strategies.base import BaseStrategy
 
@@ -20,14 +20,19 @@ class AgenticStrategy(BaseStrategy):
         self,
         task: dict[str, Any],
         client: Any,
-        execute_tests: Any,
+        execute_tests: Callable | None = None,
     ) -> dict[str, Any]:
+        if execute_tests is None:
+            raise ValueError(
+                "A estratégia agentic precisa de uma função execute_tests."
+            )
+
         inicio = perf_counter()
         chamadas = []
         feedback = None
         testes = None
 
-        for iteracao in range(self.max_iterations):
+        for _ in range(self.max_iterations):
             inicio_chamada = perf_counter()
 
             resposta = client.generate(

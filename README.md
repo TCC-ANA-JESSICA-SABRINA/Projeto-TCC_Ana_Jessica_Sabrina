@@ -34,3 +34,62 @@ O estudo analisa o comportamento de ambas as abordagens com base em:
 * **Qualidade do Código:** Boa estrutura dos testes gerados.
 * **Desempenho:** Tempo de execução total.
 * **Custo:** Consumo de recursos e tokens nas chamadas ao modelo.
+
+---
+
+## ⚙️ Configuração e execução
+
+### 1. Instalar dependências
+
+```bash
+pip install -r requirements.txt
+```
+
+### 2. Configurar variáveis de ambiente
+
+```bash
+cp .env.example .env
+# Edite .env e preencha ANTHROPIC_API_KEY e/ou GEMINI_API_KEY
+```
+
+### 3. Executar os testes automatizados
+
+```bash
+python -m pytest -q
+```
+
+Todos os testes rodam sem chamadas reais à API. A saída esperada é `XX passed`.
+
+### 4. Iniciar o programa
+
+```bash
+python -m app.main
+```
+
+O menu interativo permite:
+- **Opção 1** — selecionar provedor (Anthropic/Gemini), estratégia (single-shot/agentic) e executar o experimento em todas as tarefas de `experiments/tasks.json`. Resultados são salvos em `results/` como arquivos JSON individuais.
+- **Opção 2** — consulta de resultados (placeholder).
+
+---
+
+## 📁 Estrutura relevante
+
+```
+app/
+  config.py            # IDs de modelo, preços e parâmetros centralizados
+  llm/__init__.py      # Adaptadores AnthropicClient e GeminiClient
+  executor/            # Executor de testes via subprocesso
+  experiment/runner.py # Orquestrador: estratégia → métricas → persistência
+  strategies/          # SingleShotStrategy e AgenticStrategy
+  evaluation/          # metrics.py e results.py
+  tasks/task_loader.py # Carrega experiments/tasks.json
+experiments/tasks.json # Tarefas do experimento
+results/               # JSONs gerados (criado automaticamente)
+tests/                 # Testes unitários (sem chamadas reais)
+```
+
+---
+
+## 🔑 Chaves de API
+
+As chaves nunca são incluídas no código ou nos resultados. Configure-as exclusivamente via variáveis de ambiente. Consulte a configuração de preços em `app/config.py` — os valores são referências documentadas (out/2025) e devem ser confirmados antes de interpretar resultados de custo.
