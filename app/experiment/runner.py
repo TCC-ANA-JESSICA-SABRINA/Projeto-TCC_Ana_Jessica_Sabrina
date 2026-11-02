@@ -63,12 +63,12 @@ def executar_experimento(
 
     Parâmetros
     ----------
-    task               : tarefa no formato de experiments/tasks.json
-    client             : adaptador LLM (AnthropicClient, GeminiClient ou fake)
-    model              : ID do modelo conforme PRECOS em config.py
-    strategy_name      : "single-shot" ou "agentic"
+    task                : tarefa no formato de experiments/tasks.json
+    client              : adaptador LLM (AnthropicClient, GeminiClient ou fake)
+    model               : ID do modelo conforme PRECOS em config.py
+    strategy_name       : "single-shot" ou "agentic"
     diretorio_resultados: pasta de saída para o JSON
-    execute_tests      : executor opcional; padrão usa TestExecutor()
+    execute_tests       : executor opcional; padrão usa TestExecutor()
 
     Retorna o dict persistido (campos de CAMPOS).
     """
@@ -111,6 +111,8 @@ def executar_experimento(
         "total_tokens": total,
         "estimated_cost": str(custo),
         "generated_tests": saida.get("generated_tests"),
+        "status": "SUCCESS",
+        "error_message": None,
     }
 
     salvar_resultado_json(resultado, diretorio_resultados)

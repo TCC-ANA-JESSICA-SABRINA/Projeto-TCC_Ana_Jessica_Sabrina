@@ -20,6 +20,7 @@ class TestResultados(unittest.TestCase):
             "exp-1", "tarefa-1", "modelo-ficticio", "agentic", 1.5,
             100, 20, 120, Decimal("0.000000000000000012300"),
             'def teste():\n    assert "ação, teste" == "ação, teste"',
+            "SUCCESS", None,
         )))
 
     def ler_json(self, caminho):

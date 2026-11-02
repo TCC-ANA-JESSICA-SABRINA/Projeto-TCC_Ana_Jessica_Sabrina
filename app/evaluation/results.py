@@ -8,10 +8,12 @@ from math import isfinite
 from pathlib import Path
 from uuid import uuid4
 
+STATUS_VALIDOS = (None, "SUCCESS", "LLM_ERROR", "EXECUTION_ERROR", "TIMEOUT")
+
 CAMPOS = (
     "experiment_id", "task_id", "model", "strategy", "duration_seconds",
     "input_tokens", "output_tokens", "total_tokens", "estimated_cost",
-    "generated_tests",
+    "generated_tests", "status", "error_message",
 )
 
 
@@ -24,12 +26,14 @@ def _preparar(resultado):
     for campo, valor in registro.items():
         if isinstance(valor, str) and valor == "":
             registro[campo] = None
-    for campo in ("experiment_id", "task_id", "model", "strategy", "generated_tests"):
+    for campo in ("experiment_id", "task_id", "model", "strategy", "generated_tests", "status", "error_message"):
         valor = registro[campo]
         if valor is not None and not isinstance(valor, str):
             raise TypeError(f"{campo} deve ser texto ou None.")
     if registro["strategy"] not in (None, "single-shot", "agentic"):
         raise ValueError("strategy deve ser single-shot ou agentic.")
+    if registro["status"] not in STATUS_VALIDOS:
+        raise ValueError("Status deve ser SUCCESS, LLM_ERROR, EXECUTION_ERROR ou TIMEOUT")
     for campo in ("input_tokens", "output_tokens", "total_tokens"):
         valor = registro[campo]
         if valor is not None:
@@ -82,41 +86,18 @@ def _gravar(diretorio, prefixo, extensao, escrever):
             try:
                 caminho.unlink()
             except OSError:
-                # Não esconder a causa original se a limpeza também falhar.
                 pass
         raise OSError(f"Não foi possível gravar resultados em {destino}.") from erro
     return caminho
 
 
 def salvar_resultado_json(resultado, diretorio="results") -> Path:
-    """Salva um mapeamento em novo JSON UTF-8 e retorna seu Path.
-
-    diretorio aceita texto ou Path, relativo ao diretório de execução quando
-    relativo; pastas são criadas. Campos ausentes/vazios viram null; custo
-    Decimal vira texto sem perda de precisão. Não calcula campos faltantes.
-    Cada chamada usa UUID e criação exclusiva, preservando arquivos existentes.
-    Tipos inválidos geram TypeError, valores/chaves inválidos ValueError e
-    falhas de gravação OSError com a causa original. Textos, inclusive testes
-    gerados, devem chegar sem credenciais. A moeda é definida pelo chamador.
-    """
     registro = _preparar(resultado)
     return _gravar(diretorio, "resultado", "json", lambda arquivo: json.dump(
         registro, arquivo, ensure_ascii=False, allow_nan=False, indent=2))
 
 
 def salvar_resultados_csv(resultados, diretorio="results") -> Path:
-    """Exporta um iterável de mapeamentos para novo CSV UTF-8 e retorna Path.
-
-    diretorio aceita texto ou Path e é criado quando necessário; o padrão é
-    results/ relativo à execução. Usa os campos de CAMPOS como cabeçalho fixo,
-    inclusive para coleção vazia. Ausências/vazios viram células vazias; custo
-    é texto decimal. Na leitura, converta células vazias para None e números
-    para seus tipos do contrato. UUID e modo exclusivo preservam exportações
-    anteriores. Não acrescenta linhas a arquivos existentes.
-    Valida toda a coleção antes de gravar; TypeError/ValueError indicam dados
-    inválidos e OSError indica falha de gravação, preservando a causa original.
-    O chamador deve fornecer textos sem credenciais e definir a moeda do custo.
-    """
     registros = [_preparar(resultado) for resultado in resultados]
 
     def escrever(arquivo):
@@ -125,3 +106,28 @@ def salvar_resultados_csv(resultados, diretorio="results") -> Path:
         writer.writerows(registros)
 
     return _gravar(diretorio, "resultados", "csv", escrever)
+
+
+def salvar_avaliacao_json(avaliacao, diretorio="evaluations") -> Path:
+    """Valida, calcula a média e salva a avaliação humana em um JSON."""
+    if not isinstance(avaliacao, Mapping):
+        raise TypeError("A avaliação deve ser um dicionário.")
+        
+    if "experiment_id" not in avaliacao:
+        raise ValueError("A avaliação deve conter o experiment_id.")
+        
+    criterios = ["regras_negocio", "cenarios", "correcao", "execucao_eficacia"]
+    
+    for criterio in criterios:
+        if criterio not in avaliacao:
+            raise ValueError(f"O critério '{criterio}' é obrigatório.")
+        valor = avaliacao[criterio]
+        if not isinstance(valor, (int, float)) or not (0 <= valor <= 5):
+            raise ValueError(f"O valor de '{criterio}' deve estar entre 0 e 5. Recebido: {valor}")
+            
+    soma = sum(avaliacao[criterio] for criterio in criterios)
+    media = soma / len(criterios)
+    avaliacao["media"] = round(media, 2)
+    
+    return _gravar(diretorio, f"avaliacao_{avaliacao['experiment_id']}", "json", lambda arquivo: json.dump(
+        avaliacao, arquivo, ensure_ascii=False, allow_nan=False, indent=2))
