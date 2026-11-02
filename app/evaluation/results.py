@@ -1,4 +1,4 @@
-"""Persistência local de resultados; textos fornecidos devem estar sem credenciais."""
+#guardar resultados dos testes realizados
 
 import csv
 import json
@@ -15,7 +15,6 @@ CAMPOS = (
     "input_tokens", "output_tokens", "total_tokens", "estimated_cost",
     "generated_tests", "status", "error_message",
 )
-
 
 def _preparar(resultado):
     if not isinstance(resultado, Mapping):
@@ -64,7 +63,6 @@ def _preparar(resultado):
         registro["estimated_cost"] = str(custo)
     return registro
 
-
 def _gravar(diretorio, prefixo, extensao, escrever):
     destino = Path(diretorio)
     caminho = None
@@ -109,7 +107,7 @@ def salvar_resultados_csv(resultados, diretorio="results") -> Path:
 
 
 def salvar_avaliacao_json(avaliacao, diretorio="evaluations") -> Path:
-    """Valida, calcula a média e salva a avaliação humana em um JSON."""
+    #Valida, calcula a média e salva a avaliação humana em um JSON.
     if not isinstance(avaliacao, Mapping):
         raise TypeError("A avaliação deve ser um dicionário.")
         

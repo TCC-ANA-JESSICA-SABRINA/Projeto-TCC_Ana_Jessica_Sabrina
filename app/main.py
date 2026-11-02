@@ -42,7 +42,7 @@ def _consultar_resultados():
             except Exception as e:
                 print(f"Erro ao ler avaliação {arq_av.name}: {e}")
 
-    # 2. Ler e listar os resultados, cruzando com as avaliações
+    # 2. Ler, listar e avaliar os resultados
     for arq_res in sorted(pasta_resultados.glob("*.json"), key=lambda x: x.stat().st_mtime):
         try:
             with open(arq_res, "r", encoding="utf-8") as f:
@@ -161,13 +161,12 @@ def _executar_experimento():
         except Exception as save_err:
             print(f"  ✗ Erro crítico ao salvar JSON de resultado: {save_err}")
 
-        # --- AVALIAÇÃO HUMANA (Apenas se não houve erro) ---
         if status == "SUCCESS":
             exp_id = resultado.get("experiment_id")
             if exp_id:
                 deseja_avaliar = input("  Deseja registrar avaliação humana? (s/n): ").strip().lower()
                 if deseja_avaliar == 's':
-                    # Função auxiliar para garantir que a nota é válida e não quebra o script
+                    # Função auxiliar para garantir que a nota é válida
                     def ler_nota(mensagem):
                         while True:
                             try:
