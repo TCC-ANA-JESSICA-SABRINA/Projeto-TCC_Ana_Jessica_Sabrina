@@ -10,15 +10,31 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.context.document_loader import carregar_contexto_javal
+
 
 def _montar_prompt(
     task: dict[str, Any],
     previous_tests: str | None,
     execution_feedback: dict | None,
 ) -> str:
-    """Monta prompt de geração de testes de API a partir de uma tarefa."""
+    """Monta prompt de geração de testes de API a partir de uma tarefa.
+
+    A documentação do JAVAL entra em toda chamada, igual para single-shot e
+    agentic; testes anteriores e feedback só existem nas iterações do agentic.
+    """
     partes = [
-        "Você é um especialista em testes automatizados de API REST.",
+        "Você é um especialista em testes automatizados de API REST e está "
+        "testando o sistema JAVAL.",
+        "Use a documentação abaixo para entender as funcionalidades, as APIs "
+        "e as regras de negócio do JAVAL.",
+        "Não invente regras, endpoints ou comportamentos que não estejam "
+        "na documentação.",
+        "",
+        "================ DOCUMENTAÇÃO DO JAVAL ================",
+        carregar_contexto_javal(),
+        "",
+        "================ TAREFA ================",
         f"Tarefa: {task.get('title', '')}",
         f"Descrição: {task.get('description', '')}",
     ]
@@ -41,10 +57,8 @@ def _montar_prompt(
             "Corrija os problemas apontados e retorne a versão corrigida dos testes."
         )
     else:
-        partes.append(
-            "\nGere testes de API em Python usando pytest e requests. "
-            "Retorne apenas o código Python, sem blocos de markdown."
-        )
+        partes.append("\nGere testes de API em Python usando pytest e requests.")
+    partes.append("Retorne apenas o código Python, sem blocos de markdown.")
 
     return "\n".join(partes)
 
