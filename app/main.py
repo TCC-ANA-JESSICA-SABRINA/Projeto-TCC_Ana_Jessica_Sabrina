@@ -3,6 +3,7 @@ from pathlib import Path
 from app.evaluation.results import salvar_resultado_json, salvar_avaliacao_json
 import traceback
 
+
 def exibir_menu():
     print("\n=== TCC: Comparação entre LLMs ===")
     print("1. Executar experimento")
@@ -30,7 +31,6 @@ def _consultar_resultados():
         print("Nenhum resultado encontrado na pasta 'results/'. Execute um experimento primeiro.")
         return
         
-    # 1. Carregar todas as avaliações num dicionário usando o experiment_id como chave
     avaliacoes_dict = {}
     if pasta_avaliacoes.exists():
         for arq_av in pasta_avaliacoes.glob("*.json"):
@@ -42,7 +42,6 @@ def _consultar_resultados():
             except Exception as e:
                 print(f"Erro ao ler avaliação {arq_av.name}: {e}")
 
-    # 2. Ler, listar e avaliar os resultados
     for arq_res in sorted(pasta_resultados.glob("*.json"), key=lambda x: x.stat().st_mtime):
         try:
             with open(arq_res, "r", encoding="utf-8") as f:
@@ -114,9 +113,8 @@ def _executar_experimento():
         resultado = None
 
         try:
+            # O runner.py executa e salva o JSON em caso de sucesso
             resultado = executar_experimento(task, client, model, estrategia)
-            resultado["status"] = "SUCCESS"
-            resultado["error_message"] = None
             print(
                 f"  ✓  tokens={resultado.get('total_tokens', 0)} | "
                 f"custo={resultado.get('estimated_cost', 0)} USD | "
@@ -136,7 +134,8 @@ def _executar_experimento():
             error_msg = str(exc)
             print(f"  ✗  {status}: {error_msg}")
 
-        if not resultado:
+        # Se ocorreu erro, registra o JSON de falha para a tarefa correspondente
+        if status != "SUCCESS":
             from uuid import uuid4
             resultado = {
                 "experiment_id": f"ERR_{uuid4().hex[:8]}",
@@ -152,21 +151,17 @@ def _executar_experimento():
                 "status": status,
                 "error_message": error_msg
             }
-        else:
-            resultado["status"] = status
-            resultado["error_message"] = error_msg
+            try:
+                salvar_resultado_json(resultado)
+            except Exception as save_err:
+                print(f"  ✗ Erro crítico ao salvar JSON de resultado: {save_err}")
 
-        try:
-            salvar_resultado_json(resultado)
-        except Exception as save_err:
-            print(f"  ✗ Erro crítico ao salvar JSON de resultado: {save_err}")
-
-        if status == "SUCCESS":
+        # Avaliação Humana (Apenas para execuções com sucesso)
+        if status == "SUCCESS" and resultado:
             exp_id = resultado.get("experiment_id")
             if exp_id:
                 deseja_avaliar = input("  Deseja registrar avaliação humana? (s/n): ").strip().lower()
                 if deseja_avaliar == 's':
-                    # Função auxiliar para garantir que a nota é válida
                     def ler_nota(mensagem):
                         while True:
                             try:
@@ -177,7 +172,6 @@ def _executar_experimento():
                             except ValueError:
                                 print("    Erro: Digite um número válido (ex: 4 ou 4.5).")
 
-                    # Coleta segura das notas
                     rn = ler_nota("    1. Regras de negócio (0-5): ")
                     cen = ler_nota("    2. Cenários (0-5): ")
                     corr = ler_nota("    3. Correção (0-5): ")

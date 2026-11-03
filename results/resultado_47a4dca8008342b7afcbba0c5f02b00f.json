@@ -1,0 +1,14 @@
+{
+  "experiment_id": "ERR_a54ca221",
+  "task_id": "TASK-003",
+  "model": "gemini-1.5-flash",
+  "strategy": "single-shot",
+  "duration_seconds": null,
+  "input_tokens": null,
+  "output_tokens": null,
+  "total_tokens": null,
+  "estimated_cost": null,
+  "generated_tests": null,
+  "status": "LLM_ERROR",
+  "error_message": "Erro na chamada à API do Gemini (modelo=gemini-1.5-flash): NotFound"
+}
