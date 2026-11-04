@@ -105,10 +105,12 @@ class TestExecutarExperimento:
         for campo in CAMPOS:
             assert campo in resultado
 
-    def test_persiste_json(self):
+    def test_persiste_estrutura_organizada(self):
+        import json
+
         client = FakeClient()
         with TemporaryDirectory() as tmpdir:
-            executar_experimento(
+            resultado = executar_experimento(
                 task=TAREFA,
                 client=client,
                 model=MODEL_TESTE,
@@ -116,8 +118,18 @@ class TestExecutarExperimento:
                 diretorio_resultados=tmpdir,
                 execute_tests=lambda _: {"success": True},
             )
-            arquivos = list(Path(tmpdir).glob("*.json"))
-        assert len(arquivos) == 1
+            pasta = Path(tmpdir) / "claude" / "single-shot" / "desconhecido"
+            arquivos_texto = list(pasta.rglob("*.txt"))
+            arquivos_metadata = list(pasta.rglob("*.metadata.json"))
+            assert len(arquivos_texto) == 1
+            assert len(arquivos_metadata) == 1
+            assert arquivos_texto[0].read_text(encoding="utf-8") == resultado["generated_tests"]
+            metadata = json.loads(arquivos_metadata[0].read_text(encoding="utf-8"))
+            assert metadata["experiment_id"] == resultado["experiment_id"]
+            assert metadata["model"] == MODEL_TESTE
+            assert metadata["strategy"] == "single-shot"
+            assert metadata["repetition"] == 1
+            assert not list(Path(tmpdir).glob("*.json"))
 
     def test_estrategia_invalida(self):
         client = FakeClient()
@@ -135,7 +147,7 @@ class TestExecutarExperimento:
     def test_modelo_sem_preco_configurado(self):
         client = FakeClient()
         with TemporaryDirectory() as tmpdir:
-            with pytest.raises(ValueError, match="Preços não configurados"):
+            with pytest.raises(ValueError, match="configurados para o modelo"):
                 executar_experimento(
                     task=TAREFA,
                     client=client,
@@ -144,6 +156,7 @@ class TestExecutarExperimento:
                     diretorio_resultados=tmpdir,
                     execute_tests=lambda _: {"success": True},
                 )
+
 
     def test_erro_do_cliente_propagado(self):
         class ClienteQueFalha:

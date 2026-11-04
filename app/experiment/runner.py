@@ -1,11 +1,11 @@
-"""Orquestra a execução de um experimento e persiste os resultados.
+﻿"""Orquestra a execuÃ§Ã£o de um experimento e persiste os resultados.
 
 Fluxo:
-  1. Escolha de estratégia (single-shot ou agentic).
-  2. Execução via strategy.generate().
-  3. Conversão de tokens para o formato de métricas.
-  4. Cálculo de totais e custo com Decimal.
-  5. Persistência via salvar_resultado_json().
+  1. Escolha de estratÃ©gia (single-shot ou agentic).
+  2. ExecuÃ§Ã£o via strategy.generate().
+  3. ConversÃ£o de tokens para o formato de mÃ©tricas.
+  4. CÃ¡lculo de totais e custo com Decimal.
+  5. PersistÃªncia via salvar_execucao_organizada().
 """
 
 from __future__ import annotations
@@ -22,14 +22,14 @@ from app.evaluation.metrics import (
     somar_tokens_entrada,
     somar_tokens_saida,
 )
-from app.evaluation.results import salvar_resultado_json
-from app.executor.test_executor import Executor as TestExecutor
+from app.evaluation.results import salvar_execucao_organizada
+from app.executor.executor import Executor as TestExecutor
 from app.strategies.agentic import AgenticStrategy
 from app.strategies.single_shot import SingleShotStrategy
 
 
 def _chamadas_para_metricas(calls: list[dict]) -> list[dict]:
-    """Converte campos input_tokens/output_tokens → tokens_entrada/tokens_saida."""
+    """Converte campos input_tokens/output_tokens â†’ tokens_entrada/tokens_saida."""
     return [
         {
             "tokens_entrada": int(c.get("input_tokens", 0)),
@@ -43,8 +43,8 @@ def _obter_precos(model: str) -> tuple[Decimal, Decimal]:
     """Retorna (preco_entrada_por_token, preco_saida_por_token) para o modelo."""
     if model not in PRECOS:
         raise ValueError(
-            f"Preços não configurados para o modelo {model!r}. "
-            f"Modelos com preço definido: {list(PRECOS.keys())}"
+            f"PreÃ§os nÃ£o configurados para o modelo {model!r}. "
+            f"Modelos com preÃ§o definido: {list(PRECOS.keys())}"
         )
     p = PRECOS[model]
     return p["entrada_por_token"], p["saida_por_token"]
@@ -59,16 +59,16 @@ def executar_experimento(
     execute_tests: Callable | None = None,
 ) -> dict[str, Any]:
     """
-    Executa single-shot ou agentic para uma tarefa, calcula métricas e persiste.
+    Executa single-shot ou agentic para uma tarefa, calcula mÃ©tricas e persiste.
 
-    Parâmetros
+    ParÃ¢metros
     ----------
     task               : tarefa no formato de experiments/tasks.json
     client             : adaptador LLM (AnthropicClient, GeminiClient ou fake)
     model              : ID do modelo conforme PRECOS em config.py
     strategy_name      : "single-shot" ou "agentic"
-    diretorio_resultados: pasta de saída para o JSON
-    execute_tests      : executor opcional; padrão usa TestExecutor()
+    diretorio_resultados: pasta de saÃ­da para o JSON
+    execute_tests      : executor opcional; padrÃ£o usa TestExecutor()
 
     Retorna o dict persistido (campos de CAMPOS).
     """
@@ -87,7 +87,7 @@ def executar_experimento(
         )
     else:
         raise ValueError(
-            f"Estratégia desconhecida: {strategy_name!r}. Use 'single-shot' ou 'agentic'."
+            f"EstratÃ©gia desconhecida: {strategy_name!r}. Use 'single-shot' ou 'agentic'."
         )
 
     duracao = perf_counter() - inicio
@@ -113,5 +113,5 @@ def executar_experimento(
         "generated_tests": saida.get("generated_tests"),
     }
 
-    salvar_resultado_json(resultado, diretorio_resultados)
+    salvar_execucao_organizada(resultado, task, diretorio_resultados)
     return resultado

@@ -1,0 +1,15 @@
+{
+  "experiment_id": "4a24003148a946ef8d23c34d6317d889",
+  "task_id": "TASK-DEMO",
+  "model": "claude-haiku-4-5-20251001",
+  "strategy": "single-shot",
+  "duration_seconds": 8.400063961744308e-06,
+  "input_tokens": 10,
+  "output_tokens": 8,
+  "total_tokens": 18,
+  "estimated_cost": "0.0000400",
+  "provider": "claude",
+  "complexity": "baixa",
+  "repetition": 2,
+  "generated_tests_file": "task-demo-baixa-run-02-4a24003148a946ef8d23c34d6317d889.txt"
+}

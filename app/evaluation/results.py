@@ -125,3 +125,73 @@ def salvar_resultados_csv(resultados, diretorio="results") -> Path:
         writer.writerows(registros)
 
     return _gravar(diretorio, "resultados", "csv", escrever)
+
+
+def salvar_execucao_organizada(resultado, tarefa, diretorio="results") -> Path:
+    """Salva texto bruto e metadados em caminho hier?rquico e exclusivo.
+
+    Cada execu??o recebe pasta pr?pria com repeti??o sequencial e ID ?nico.
+    O texto ? escrito diretamente em UTF-8, sem transforma??es de conte?do.
+    """
+    import re
+    import unicodedata
+
+    registro = _preparar(resultado)
+    gerado = registro["generated_tests"]
+    if gerado is None:
+        raise ValueError("generated_tests ? obrigat?rio para salvar a execu??o.")
+
+    def slug(valor):
+        texto = unicodedata.normalize("NFKD", str(valor or "desconhecido"))
+        texto = "".join(c for c in texto if not unicodedata.combining(c))
+        texto = re.sub(r"[^a-zA-Z0-9]+", "-", texto).strip("-").lower()
+        return texto or "desconhecido"
+
+    modelo = registro["model"] or "desconhecido"
+    provedor = "claude" if modelo.lower().startswith("claude-") else (
+        "gemini" if modelo.lower().startswith("gemini-") else slug(modelo)
+    )
+    complexidade = {
+        "low": "baixa", "medium": "media", "high": "alta",
+        "baixa": "baixa", "media": "media", "m?dia": "media", "alta": "alta",
+    }.get(str(tarefa.get("complexity", "")).lower(), slug(tarefa.get("complexity")))
+    task_slug = slug(tarefa.get("id", "task"))
+    base = Path(diretorio) / provedor / slug(registro["strategy"]) / complexidade
+    base.mkdir(parents=True, exist_ok=True)
+
+    repeticao = 1
+    while True:
+        nome_base = f"{task_slug}-{complexidade}-run-{repeticao:02d}"
+        pasta = base / nome_base
+        try:
+            pasta.mkdir()
+            break
+        except FileExistsError:
+            repeticao += 1
+
+    nome = f"{nome_base}-{registro['experiment_id']}"
+    try:
+        texto_path = pasta / f"{nome}.txt"
+        with texto_path.open("x", encoding="utf-8", newline="") as arquivo:
+            arquivo.write(gerado)
+        metadados = {
+            campo: valor for campo, valor in registro.items()
+            if campo != "generated_tests"
+        }
+        metadados.update({
+            "provider": provedor,
+            "complexity": complexidade,
+            "repetition": repeticao,
+            "generated_tests_file": texto_path.name,
+        })
+        with (pasta / f"{nome}.metadata.json").open(
+            "x", encoding="utf-8", newline=""
+        ) as arquivo:
+            json.dump(metadados, arquivo, ensure_ascii=False, allow_nan=False, indent=2)
+    except OSError:
+        # Remove apenas artefatos desta pasta rec?m-criada se a grava??o falhar.
+        for artefato in pasta.iterdir():
+            artefato.unlink()
+        pasta.rmdir()
+        raise
+    return pasta
