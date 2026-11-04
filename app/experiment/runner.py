@@ -28,6 +28,8 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Callable
 
+import re
+
 from app.config import AGENTIC_MAX_ITERATIONS, CUSTO_LIMITE_LOTE_USD, PRECOS
 from app.evaluation.metrics import (
     calcular_custo,
@@ -153,6 +155,50 @@ class _ClienteComOrcamento:
             self._rate_limiter.apos_chamada_ok(tokens_reais=tokens_reais)
 
         return resposta
+
+
+def _enriquecer_execution_result(resultado: dict | None) -> dict | None:
+    """Adiciona passed/failed/total/duration_pytest_s ao execution_result, se ausentes.
+
+    O Executor retorna {success, output, error}. Esta função parseia a string
+    de saída do pytest para extrair contagens explícitas, tornando os dados
+    disponíveis para o dashboard sem re-executar os testes.
+    Nunca modifica o campo 'output' original.
+    """
+    if not isinstance(resultado, dict):
+        return resultado
+    if "passed" in resultado and "total" in resultado:
+        return resultado  # já enriquecido
+    output = resultado.get("output", "") or ""
+    parsed_passed = 0
+    parsed_failed = 0
+    parsed_errors = 0
+    parsed_duration = None
+    m_passed = re.search(r"(\d+) passed", output)
+    m_failed = re.search(r"(\d+) failed", output)
+    m_error = re.search(r"(\d+) error", output)
+    m_duration = re.search(r"in ([\d.]+)s", output)
+    if not (m_passed or m_failed or m_error):
+        return resultado
+    if m_passed:
+        parsed_passed = int(m_passed.group(1))
+    if m_failed:
+        parsed_failed = int(m_failed.group(1))
+    if m_error:
+        parsed_errors = int(m_error.group(1))
+    if m_duration:
+        try:
+            parsed_duration = float(m_duration.group(1))
+        except ValueError:
+            pass
+    enriquecido = dict(resultado)
+    enriquecido["passed"] = parsed_passed
+    enriquecido["failed"] = parsed_failed
+    enriquecido["errors"] = parsed_errors
+    enriquecido["total"] = parsed_passed + parsed_failed + parsed_errors
+    if parsed_duration is not None:
+        enriquecido["duration_pytest_s"] = parsed_duration
+    return enriquecido
 
 
 def _chamadas_para_metricas(calls: list[dict]) -> list[dict]:
@@ -289,6 +335,10 @@ def executar_experimento(
         raise
 
     duracao = perf_counter() - inicio
+
+    # Enriquece execution_result com passed/failed/total parseados da saída do pytest.
+    # Não re-executa testes nem chama a LLM.
+    execution_result = _enriquecer_execution_result(execution_result)
 
     chamadas_metricas = _chamadas_para_metricas(saida["calls"])
     tokens_entrada = somar_tokens_entrada(chamadas_metricas)

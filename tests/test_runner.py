@@ -9,6 +9,7 @@ from unittest.mock import patch
 from app.experiment.runner import (
     executar_experimento,
     _chamadas_para_metricas,
+    _enriquecer_execution_result,
     BudgetExceedido,
     _ClienteComOrcamento,
 )
@@ -588,3 +589,98 @@ class TestAgenticExecutionResult:
         # Histórico completo: primeira iteração ainda presente
         assert meta["calls_detail"][0]["input_tokens"] == 100
         assert meta["calls_detail"][1]["input_tokens"] == 100
+
+
+class TestEnriquecerExecutionResult:
+    """Regressão: execution_result legado deve ser enriquecido com contagens explícitas."""
+
+    def test_38_passed_extraido(self):
+        er = {
+            "success": True,
+            "output": "......................................                                   [100%]\n38 passed in 6.76s\n",
+            "error": None,
+        }
+        resultado = _enriquecer_execution_result(er)
+        assert resultado["passed"] == 38
+        assert resultado["failed"] == 0
+        assert resultado["total"] == 38
+        assert resultado["duration_pytest_s"] == pytest.approx(6.76)
+
+    def test_35_passed_extraido(self):
+        er = {
+            "success": True,
+            "output": "...................................                                      [100%]\n35 passed in 2.24s\n",
+            "error": None,
+        }
+        resultado = _enriquecer_execution_result(er)
+        assert resultado["passed"] == 35
+        assert resultado["total"] == 35
+
+    def test_37_passed_extraido(self):
+        er = {
+            "success": True,
+            "output": ".....................................                                    [100%]\n37 passed in 2.03s\n",
+            "error": None,
+        }
+        resultado = _enriquecer_execution_result(er)
+        assert resultado["passed"] == 37
+
+    def test_mixed_failed(self):
+        er = {
+            "success": False,
+            "output": "2 failed, 5 passed in 1.23s",
+            "error": "falha",
+        }
+        resultado = _enriquecer_execution_result(er)
+        assert resultado["passed"] == 5
+        assert resultado["failed"] == 2
+        assert resultado["total"] == 7
+
+    def test_sem_output_retorna_original(self):
+        er = {"success": True, "output": "", "error": None}
+        resultado = _enriquecer_execution_result(er)
+        # Sem resumo pytest reconhecível, retorna o dict original sem passed/total
+        assert "passed" not in resultado
+
+    def test_ja_enriquecido_nao_e_sobrescrito(self):
+        er = {"success": True, "output": "5 passed in 1s", "error": None, "passed": 99, "total": 99}
+        resultado = _enriquecer_execution_result(er)
+        assert resultado["passed"] == 99  # campo existente preservado
+
+    def test_none_retorna_none(self):
+        assert _enriquecer_execution_result(None) is None
+
+    def test_output_original_preservado(self):
+        er = {
+            "success": True,
+            "output": "38 passed in 6.76s",
+            "error": None,
+        }
+        resultado = _enriquecer_execution_result(er)
+        assert resultado["output"] == "38 passed in 6.76s"
+
+    def test_runner_single_shot_persiste_passed_no_meta(self):
+        """Integração: runner deve persistir passed/total no meta_*.json."""
+        import json
+        client = FakeClient(input_tokens=100, output_tokens=30)
+        with TemporaryDirectory() as tmp:
+            executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="single-shot",
+                diretorio_resultados=tmp,
+                execute_tests=lambda _: {
+                    "success": True,
+                    "output": "38 passed in 6.76s",
+                    "error": None,
+                },
+            )
+            meta_files = list(Path(tmp).glob("meta_*.json"))
+            assert len(meta_files) == 1
+            meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
+
+        er = meta["execution_result"]
+        assert er["passed"] == 38
+        assert er["total"] == 38
+        assert er["failed"] == 0
