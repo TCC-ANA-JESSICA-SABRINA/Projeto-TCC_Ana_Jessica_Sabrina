@@ -1,4 +1,7 @@
 anthropic
-google-generativeai
+google-genai
 pytest
 python-dotenv
+streamlit
+pandas
+plotly

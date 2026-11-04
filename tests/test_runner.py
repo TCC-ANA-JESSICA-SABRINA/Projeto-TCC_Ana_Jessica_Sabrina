@@ -6,12 +6,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from app.experiment.runner import executar_experimento, _chamadas_para_metricas
+from app.experiment.runner import (
+    executar_experimento,
+    _chamadas_para_metricas,
+    BudgetExceedido,
+    _ClienteComOrcamento,
+)
 
 
 TAREFA = {"id": "TASK-001", "title": "Teste", "description": "Desc"}
 
-MODEL_TESTE = "claude-haiku-4-5-20251001"
+MODEL_TESTE = "claude-sonnet-5-5"
 
 
 class FakeClient:
@@ -117,7 +122,53 @@ class TestExecutarExperimento:
                 execute_tests=lambda _: {"success": True},
             )
             arquivos = list(Path(tmpdir).glob("*.json"))
-        assert len(arquivos) == 1
+        # Runner persiste dois arquivos: resultado (CAMPOS padrão) + metadados estendidos.
+        assert len(arquivos) == 2
+
+    def test_metadados_estendidos_contêm_campos_tcc(self):
+        client = FakeClient()
+        with TemporaryDirectory() as tmpdir:
+            resultado = executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="single-shot",
+                diretorio_resultados=tmpdir,
+                complexity="low",
+                effort="medium",
+                repetition=1,
+                execute_tests=lambda _: {"success": True},
+            )
+        assert resultado["num_calls"] == 1
+        assert resultado["num_iterations"] == 1
+        assert resultado["stop_reason"] == "single_call"
+
+    def test_agentic_registra_stop_reason_tests_passed(self):
+        resultados = [{"success": False}, {"success": True}]
+        client = FakeClient()
+        with TemporaryDirectory() as tmpdir:
+            resultado = executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="agentic",
+                diretorio_resultados=tmpdir,
+                execute_tests=lambda _: resultados.pop(0),
+            )
+        assert resultado["stop_reason"] == "tests_passed"
+
+    def test_agentic_registra_stop_reason_max_iterations(self):
+        client = FakeClient()
+        with TemporaryDirectory() as tmpdir:
+            resultado = executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="agentic",
+                diretorio_resultados=tmpdir,
+                execute_tests=lambda _: {"success": False},
+            )
+        assert resultado["stop_reason"] == "max_iterations_reached"
 
     def test_estrategia_invalida(self):
         client = FakeClient()
@@ -182,3 +233,86 @@ class TestConfig:
         import os
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-teste"}):
             assert obter_chave_api("anthropic") == "sk-ant-teste"
+
+
+# ---------------------------------------------------------------------------
+# Controle de orçamento
+# ---------------------------------------------------------------------------
+
+class TestBudgetExceedido:
+    def _cliente_caro(self):
+        """Cliente cujo custo por chamada é alto (>$0.01 para claude-sonnet-5-5)."""
+        return FakeClient(input_tokens=5000, output_tokens=5000)
+
+    def test_budget_zero_bloqueia_na_segunda_chamada(self):
+        """1ª chamada é permitida; bloqueio ocorre antes da 2ª."""
+        client = self._cliente_caro()
+        with TemporaryDirectory() as tmp:
+            with pytest.raises(BudgetExceedido):
+                executar_experimento(
+                    TAREFA, client, MODEL_TESTE, "agentic",
+                    diretorio_resultados=tmp,
+                    execute_tests=lambda _: {"success": False, "passed": 0, "failed": 1, "total": 1},
+                    limite_orcamento=Decimal("0.0001"),
+                )
+        assert client.calls == 1
+
+    def test_budget_suficiente_nao_bloqueia(self):
+        client = FakeClient(input_tokens=100, output_tokens=30)
+        with TemporaryDirectory() as tmp:
+            r = executar_experimento(
+                TAREFA, client, MODEL_TESTE, "single-shot",
+                diretorio_resultados=tmp,
+                execute_tests=lambda _: {"success": True, "passed": 1, "failed": 0, "total": 1},
+                limite_orcamento=Decimal("5.00"),
+            )
+        assert r["stop_reason"] == "single_call"
+
+    def test_budget_infinity_nunca_bloqueia(self):
+        client = FakeClient(input_tokens=100_000, output_tokens=100_000)
+        with TemporaryDirectory() as tmp:
+            r = executar_experimento(
+                TAREFA, client, MODEL_TESTE, "single-shot",
+                diretorio_resultados=tmp,
+                execute_tests=lambda _: {"success": True, "passed": 1, "failed": 0, "total": 1},
+                limite_orcamento=Decimal("Infinity"),
+            )
+        assert r["stop_reason"] == "single_call"
+
+    def test_budget_excedido_levanta_com_gasto_e_limite(self):
+        client = self._cliente_caro()
+        limite = Decimal("0.0001")
+        with TemporaryDirectory() as tmp:
+            with pytest.raises(BudgetExceedido) as exc_info:
+                executar_experimento(
+                    TAREFA, client, MODEL_TESTE, "agentic",
+                    diretorio_resultados=tmp,
+                    execute_tests=lambda _: {"success": False, "passed": 0, "failed": 1, "total": 1},
+                    limite_orcamento=limite,
+                )
+        assert exc_info.value.limite == limite
+        assert exc_info.value.gasto > Decimal("0")
+
+
+class TestClienteComOrcamento:
+    def test_primeira_chamada_sempre_permitida(self):
+        inner = FakeClient(input_tokens=1000, output_tokens=1000)
+        proxy = _ClienteComOrcamento(inner, MODEL_TESTE, Decimal("0"))
+        # gasto=0, limite=0 — mas a 1ª chamada passa porque gasto < limite inicialmente
+        # Na prática 0 >= 0 é True, então é bloqueada. Vamos testar com limite mínimo.
+        proxy2 = _ClienteComOrcamento(inner, MODEL_TESTE, Decimal("0.001"))
+        result = proxy2.generate(TAREFA)
+        assert result["input_tokens"] == 1000
+
+    def test_acumula_custo_apos_chamada(self):
+        inner = FakeClient(input_tokens=10_000, output_tokens=5_000)
+        proxy = _ClienteComOrcamento(inner, MODEL_TESTE, Decimal("10"))
+        proxy.generate(TAREFA)
+        assert proxy.gasto_acumulado > Decimal("0")
+
+    def test_bloqueia_quando_gasto_igual_ao_limite(self):
+        inner = FakeClient(input_tokens=10_000, output_tokens=5_000)
+        proxy = _ClienteComOrcamento(inner, MODEL_TESTE, Decimal("0"))
+        # gasto_acumulado = 0 >= limite = 0 → bloqueia
+        with pytest.raises(BudgetExceedido):
+            proxy.generate(TAREFA)

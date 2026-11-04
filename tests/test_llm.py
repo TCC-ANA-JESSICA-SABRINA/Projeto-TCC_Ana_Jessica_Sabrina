@@ -1,9 +1,10 @@
 """Testes unitários dos clientes LLM — sem chamadas reais à API."""
 
 import pytest
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
-from app.llm import _montar_prompt, criar_cliente
+from app.llm import _montar_prompt, _remover_markdown, criar_cliente
 
 
 TAREFA = {
@@ -47,6 +48,7 @@ class TestAnthropicClient:
     def _make_client(self, texto="def test_x(): pass", in_tok=120, out_tok=40):
         """Cria AnthropicClient com SDK completamente falso via patch de importação."""
         conteudo = MagicMock()
+        conteudo.type = "text"
         conteudo.text = texto
         mensagem = MagicMock()
         mensagem.content = [conteudo]
@@ -60,6 +62,7 @@ class TestAnthropicClient:
             from app.llm import AnthropicClient
             client = AnthropicClient.__new__(AnthropicClient)
             client._model = "modelo-ficticio"
+            client._effort = "medium"
             client._client = sdk.Anthropic.return_value
         return client
 
@@ -108,29 +111,27 @@ class TestAnthropicClient:
 # ---------------------------------------------------------------------------
 
 class TestGeminiClient:
-    def _make_client(self, texto="def test_g(): pass", in_tok=80, out_tok=25):
+    def _make_client(self, texto="def test_g(): pass", in_tok=80, out_tok=25, think_tok=0):
         uso = MagicMock()
         uso.prompt_token_count = in_tok
         uso.candidates_token_count = out_tok
+        uso.thoughts_token_count = think_tok
 
         resposta = MagicMock()
         resposta.text = texto
         resposta.usage_metadata = uso
 
-        genai = MagicMock()
-        genai.GenerativeModel.return_value.generate_content.return_value = resposta
+        mock_api_client = MagicMock()
+        mock_api_client.models.generate_content.return_value = resposta
 
-        google_mod = MagicMock()
-        google_mod.generativeai = genai
+        mock_types = MagicMock()
 
-        with patch.dict("sys.modules", {
-            "google": google_mod,
-            "google.generativeai": genai,
-        }):
-            from app.llm import GeminiClient
-            client = GeminiClient.__new__(GeminiClient)
-            client._model_name = "modelo-ficticio"
-            client._modelo = genai.GenerativeModel.return_value
+        from app.llm import GeminiClient
+        client = GeminiClient.__new__(GeminiClient)
+        client._model_name = "gemini-3.8-flash"
+        client._thinking_level = "medium"
+        client._client = mock_api_client
+        client._types = mock_types
         return client
 
     def test_retorna_formato_comum(self):
@@ -140,9 +141,25 @@ class TestGeminiClient:
         assert resultado["input_tokens"] == 80
         assert resultado["output_tokens"] == 25
 
+    def test_soma_thinking_tokens_no_output(self):
+        client = self._make_client(out_tok=25, think_tok=100)
+        resultado = client.generate(TAREFA)
+        assert resultado["output_tokens"] == 125
+
+    def test_repassa_thinking_level_medium(self):
+        from app.config import MAX_OUTPUT_TOKENS
+        client = self._make_client()
+        client.generate(TAREFA)
+
+        client._types.ThinkingConfig.assert_called_once_with(thinking_level="medium")
+        client._types.GenerateContentConfig.assert_called_once_with(
+            thinking_config=client._types.ThinkingConfig.return_value,
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+        )
+
     def test_levanta_runtimeerror_em_falha_de_api(self):
         client = self._make_client()
-        client._modelo.generate_content.side_effect = Exception("quota")
+        client._client.models.generate_content.side_effect = Exception("quota")
 
         with pytest.raises(RuntimeError, match="Gemini"):
             client.generate(TAREFA)
@@ -151,12 +168,13 @@ class TestGeminiClient:
         uso = MagicMock()
         uso.prompt_token_count = None
         uso.candidates_token_count = None
+        uso.thoughts_token_count = None
         resposta = MagicMock()
         resposta.text = "code"
         resposta.usage_metadata = uso
 
         client = self._make_client()
-        client._modelo.generate_content.return_value = resposta
+        client._client.models.generate_content.return_value = resposta
 
         resultado = client.generate(TAREFA)
         assert resultado["input_tokens"] == 0
@@ -170,3 +188,253 @@ class TestGeminiClient:
 def test_criar_cliente_provedor_invalido():
     with pytest.raises(ValueError, match="desconhecido"):
         criar_cliente("openai", "k", "m")
+
+
+# ---------------------------------------------------------------------------
+# _remover_markdown
+# ---------------------------------------------------------------------------
+
+class TestRemoverMarkdown:
+    def test_remove_bloco_python(self):
+        texto = "```python\ndef test_x(): pass\n```"
+        assert _remover_markdown(texto) == "def test_x(): pass"
+
+    def test_remove_bloco_sem_linguagem(self):
+        texto = "```\ndef test_x(): pass\n```"
+        assert _remover_markdown(texto) == "def test_x(): pass"
+
+    def test_nao_altera_codigo_sem_markdown(self):
+        texto = "def test_x(): pass"
+        assert _remover_markdown(texto) == "def test_x(): pass"
+
+    def test_string_vazia(self):
+        assert _remover_markdown("") == ""
+
+    def test_nao_altera_conteudo_interno(self):
+        inner = "def test_x():\n    assert 1 == 1\n    # comentário"
+        assert _remover_markdown(f"```python\n{inner}\n```") == inner
+
+
+# ---------------------------------------------------------------------------
+# AnthropicClient — esforço medium e blocos thinking
+# ---------------------------------------------------------------------------
+
+class TestAnthropicClientEsforco:
+    def _make_client_com_thinking(self, texto_codigo="def test_x(): pass"):
+        """Cria client com resposta simulando bloco thinking + bloco text."""
+        bloco_thinking = MagicMock()
+        bloco_thinking.type = "thinking"
+        bloco_thinking.thinking = "Vou analisar os requisitos..."
+
+        bloco_text = MagicMock()
+        bloco_text.type = "text"
+        bloco_text.text = texto_codigo
+
+        mensagem = MagicMock()
+        mensagem.content = [bloco_thinking, bloco_text]
+        mensagem.usage.input_tokens = 100
+        mensagem.usage.output_tokens = 500
+
+        sdk = MagicMock()
+        sdk.Anthropic.return_value.messages.create.return_value = mensagem
+
+        with patch.dict("sys.modules", {"anthropic": sdk}):
+            from app.llm import AnthropicClient
+            client = AnthropicClient.__new__(AnthropicClient)
+            client._model = "claude-sonnet-5-5"
+            client._effort = "medium"
+            client._client = sdk.Anthropic.return_value
+        return client
+
+    def test_extrai_texto_ignorando_thinking(self):
+        client = self._make_client_com_thinking("def test_ok(): pass")
+        resultado = client.generate(TAREFA)
+        assert resultado["generated_tests"] == "def test_ok(): pass"
+
+    def test_remove_markdown_do_texto(self):
+        client = self._make_client_com_thinking("```python\ndef test_ok(): pass\n```")
+        resultado = client.generate(TAREFA)
+        assert resultado["generated_tests"] == "def test_ok(): pass"
+
+    def test_repassa_output_config_effort(self):
+        chamadas = []
+
+        def capturar(**kwargs):
+            chamadas.append(kwargs)
+            msg = MagicMock()
+            bloco = MagicMock()
+            bloco.type = "text"
+            bloco.text = "def test_x(): pass"
+            msg.content = [bloco]
+            msg.usage.input_tokens = 50
+            msg.usage.output_tokens = 20
+            return msg
+
+        client = self._make_client_com_thinking()
+        client._client.messages.create.side_effect = capturar
+        client.generate(TAREFA)
+
+        assert chamadas[0]["output_config"] == {"effort": "medium"}
+
+
+# ---------------------------------------------------------------------------
+# GeminiClient — remoção de markdown
+# ---------------------------------------------------------------------------
+
+class TestGeminiClientMarkdown:
+    def _make_client_com_texto(self, texto):
+        uso = MagicMock()
+        uso.prompt_token_count = 80
+        uso.candidates_token_count = 25
+        uso.thoughts_token_count = 0
+        resposta = MagicMock()
+        resposta.text = texto
+        resposta.usage_metadata = uso
+
+        mock_api_client = MagicMock()
+        mock_api_client.models.generate_content.return_value = resposta
+
+        from app.llm import GeminiClient
+        client = GeminiClient.__new__(GeminiClient)
+        client._model_name = "gemini-3.8-flash"
+        client._thinking_level = "medium"
+        client._client = mock_api_client
+        client._types = MagicMock()
+        return client
+
+    def test_remove_markdown_gemini(self):
+        client = self._make_client_com_texto("```python\ndef test_g(): pass\n```")
+        resultado = client.generate(TAREFA)
+        assert resultado["generated_tests"] == "def test_g(): pass"
+
+
+# ---------------------------------------------------------------------------
+# AnthropicClient.ping()
+# ---------------------------------------------------------------------------
+
+class TestAnthropicClientPing:
+    def _make_client(self):
+        sdk = MagicMock()
+        sdk.Anthropic.return_value.messages.create.return_value = MagicMock()
+
+        from app.llm import AnthropicClient
+        client = AnthropicClient.__new__(AnthropicClient)
+        client._model = "claude-sonnet-5-5"
+        client._effort = "medium"
+        client._client = sdk.Anthropic.return_value
+        return client
+
+    def test_ping_ok_retorna_true(self):
+        client = self._make_client()
+        resultado = client.ping()
+        assert resultado["ok"] is True
+        assert resultado["error"] is None
+        assert isinstance(resultado["latency_ms"], int)
+
+    def test_ping_falha_retorna_false(self):
+        client = self._make_client()
+        client._client.messages.create.side_effect = Exception("connection error")
+        resultado = client.ping()
+        assert resultado["ok"] is False
+        assert resultado["error"] == "Exception"
+        assert resultado["latency_ms"] is None
+
+    def test_ping_usa_max_tokens_5(self):
+        chamadas = []
+
+        def capturar(**kwargs):
+            chamadas.append(kwargs)
+            return MagicMock()
+
+        client = self._make_client()
+        client._client.messages.create.side_effect = capturar
+        client.ping()
+
+        assert chamadas[0]["max_tokens"] == 5
+        assert chamadas[0]["messages"][0]["content"] == "OK"
+
+
+# ---------------------------------------------------------------------------
+# GeminiClient.ping()
+# ---------------------------------------------------------------------------
+
+class TestGeminiClientPing:
+    def _make_client(self):
+        mock_api_client = MagicMock()
+        mock_api_client.models.generate_content.return_value = MagicMock()
+
+        from app.llm import GeminiClient
+        client = GeminiClient.__new__(GeminiClient)
+        client._model_name = "gemini-3.8-flash"
+        client._thinking_level = "medium"
+        client._client = mock_api_client
+        client._types = MagicMock()
+        return client
+
+    def test_ping_ok_retorna_true(self):
+        client = self._make_client()
+        resultado = client.ping()
+        assert resultado["ok"] is True
+        assert resultado["error"] is None
+        assert isinstance(resultado["latency_ms"], int)
+
+    def test_ping_falha_retorna_false(self):
+        client = self._make_client()
+        client._client.models.generate_content.side_effect = Exception("503")
+        resultado = client.ping()
+        assert resultado["ok"] is False
+        assert resultado["error"] == "Exception"
+        assert resultado["latency_ms"] is None
+
+    def test_ping_usa_max_output_tokens_5(self):
+        client = self._make_client()
+        client.ping()
+        client._types.GenerateContentConfig.assert_called_once_with(
+            thinking_config=client._types.ThinkingConfig.return_value,
+            max_output_tokens=5,
+        )
+        client._client.models.generate_content.assert_called_once_with(
+            model="gemini-3.8-flash",
+            contents="OK",
+            config=client._types.GenerateContentConfig.return_value,
+        )
+
+
+# ---------------------------------------------------------------------------
+# estimar_custo_lote
+# ---------------------------------------------------------------------------
+
+class TestEstimarCustoLote:
+    def test_custo_single_shot_anthropic(self):
+        from app.config import estimar_custo_lote
+        custo = estimar_custo_lote(
+            n_execucoes=1,
+            tokens_entrada_por_chamada=10_000,
+            tokens_saida_por_chamada=5_000,
+            model="claude-sonnet-5-5",
+        )
+        # 10000 * 0.000002 + 5000 * 0.00001 = 0.02 + 0.05 = 0.07
+        assert custo == Decimal("0.07")
+
+    def test_custo_lote_gemini(self):
+        from app.config import estimar_custo_lote
+        custo = estimar_custo_lote(
+            n_execucoes=36,
+            tokens_entrada_por_chamada=10_000,
+            tokens_saida_por_chamada=5_000,
+            model="gemini-3.8-flash",
+        )
+        # por execucao: 10000*0.00000075 + 5000*0.00000375 = 0.0075 + 0.01875 = 0.02625
+        # 36 execucoes = 36 * 0.02625 = 0.945
+        assert custo == Decimal("0.945")
+
+    def test_modelo_desconhecido_levanta_valueerror(self):
+        from app.config import estimar_custo_lote
+        with pytest.raises(ValueError, match="não tem preço"):
+            estimar_custo_lote(1, 1000, 500, "modelo-inexistente")
+
+    def test_n_iteracoes_multiplica_custo(self):
+        from app.config import estimar_custo_lote
+        custo_1 = estimar_custo_lote(1, 10_000, 5_000, "claude-sonnet-5-5", n_iteracoes=1.0)
+        custo_3 = estimar_custo_lote(1, 10_000, 5_000, "claude-sonnet-5-5", n_iteracoes=3.0)
+        assert custo_3 == custo_1 * 3

@@ -32,6 +32,8 @@ class AgenticStrategy(BaseStrategy):
         chamadas = []
         feedback = None
         testes = None
+        testes_iniciais = None
+        stop_reason = "max_iterations_reached"
 
         for _ in range(self.max_iterations):
             inicio_chamada = perf_counter()
@@ -55,17 +57,24 @@ class AgenticStrategy(BaseStrategy):
             )
 
             testes = resposta["generated_tests"]
+            if len(chamadas) == 1:
+                testes_iniciais = testes
 
             resultado_execucao = execute_tests(testes)
 
             if resultado_execucao.get("success", False):
+                stop_reason = "tests_passed"
                 break
 
             feedback = resultado_execucao
+        else:
+            stop_reason = "max_iterations_reached"
 
         return {
             "generated_tests": testes,
+            "first_generated_tests": testes_iniciais,
             "iterations": len(chamadas),
+            "stop_reason": stop_reason,
             "calls": chamadas,
             "duration_seconds": perf_counter() - inicio,
         }

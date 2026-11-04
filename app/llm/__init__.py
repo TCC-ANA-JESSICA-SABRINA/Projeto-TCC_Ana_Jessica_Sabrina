@@ -8,8 +8,11 @@ As chaves de API nunca são logadas, persistidas ou incluídas em exceções.
 
 from __future__ import annotations
 
+import re
+import time
 from typing import Any
 
+from app.config import API_MAX_RETRIES, MAX_OUTPUT_TOKENS
 from app.context.document_loader import carregar_contexto_javal
 
 
@@ -63,18 +66,58 @@ def _montar_prompt(
     return "\n".join(partes)
 
 
-class AnthropicClient:
-    """Adaptador para a API da Anthropic (claude-*)."""
+def _remover_markdown(texto: str) -> str:
+    """Remove delimitadores de bloco de código Markdown do texto retornado pela LLM.
 
-    def __init__(self, api_key: str, model: str) -> None:
+    Padrão esperado: ```python ... ``` ou ``` ... ```.
+    Remove somente o bloco mais externo; não altera o conteúdo interno.
+    """
+    if not texto:
+        return texto
+    # Remove bloco de código com ou sem linguagem (python, py, etc.)
+    padrao = re.compile(r"^\s*```[a-zA-Z]*\n?(.*?)\n?\s*```\s*$", re.DOTALL)
+    correspondencia = padrao.match(texto.strip())
+    if correspondencia:
+        return correspondencia.group(1)
+    return texto
+
+
+class AnthropicClient:
+    """Adaptador para a API da Anthropic (claude-*).
+
+    Configurado para esforço medium, conforme aprovado pelo orientador do TCC.
+    Claude Sonnet 5.5 usa raciocínio adaptativo por padrão; os blocos de
+    raciocínio (thinking) são filtrados — apenas o texto do código é retornado.
+    """
+
+    def __init__(self, api_key: str, model: str, effort: str = "medium") -> None:
         try:
             import anthropic as _anthropic
         except ImportError as exc:
             raise ImportError(
                 "Pacote 'anthropic' não instalado. Execute: pip install anthropic"
             ) from exc
-        self._client = _anthropic.Anthropic(api_key=api_key)
+        # max_retries=API_MAX_RETRIES evita retentativas automáticas descontroladas.
+        self._client = _anthropic.Anthropic(api_key=api_key, max_retries=API_MAX_RETRIES)
         self._model = model
+        self._effort = effort
+
+    def ping(self) -> dict[str, Any]:
+        """Verifica conectividade sem carregar documentação do JAVAL.
+
+        Usa max_tokens=5 para minimizar custo. Retorna
+        {"ok": bool, "latency_ms": int, "error": str | None}.
+        """
+        t0 = time.monotonic()
+        try:
+            self._client.messages.create(
+                model=self._model,
+                max_tokens=5,
+                messages=[{"role": "user", "content": "OK"}],
+            )
+            return {"ok": True, "latency_ms": int((time.monotonic() - t0) * 1000), "error": None}
+        except Exception as exc:
+            return {"ok": False, "latency_ms": None, "error": type(exc).__name__}
 
     def generate(
         self,
@@ -86,38 +129,95 @@ class AnthropicClient:
         try:
             mensagem = self._client.messages.create(
                 model=self._model,
-                max_tokens=4096,
+                max_tokens=MAX_OUTPUT_TOKENS,
+                output_config={"effort": self._effort},
                 messages=[{"role": "user", "content": prompt}],
             )
         except Exception as exc:
-            # Não inclui a exceção original na mensagem para evitar vazar
-            # detalhes de autenticação presentes em algumas respostas de erro.
+            tipo = type(exc).__name__
+            # Não inclui a exceção original para evitar vazar detalhes de autenticação.
             raise RuntimeError(
-                f"Erro na chamada à API da Anthropic (modelo={self._model}): {type(exc).__name__}"
+                f"Erro na chamada à API da Anthropic (modelo={self._model}): {tipo}"
             ) from exc
 
-        texto = mensagem.content[0].text if mensagem.content else ""
+        # Extrai somente blocos de texto; ignora blocos thinking/redacted_thinking.
+        texto = ""
+        for bloco in mensagem.content:
+            if getattr(bloco, "type", None) == "text":
+                texto = bloco.text
+                break
+
+        # Tokens de entrada e saída (sem duplicar tokens de raciocínio).
+        # A Anthropic contabiliza thinking tokens dentro de output_tokens; não há
+        # campo separado para tokens de raciocínio no Sonnet 5.5 / Opus 5.5.
+        tokens_entrada = mensagem.usage.input_tokens
+        tokens_saida = mensagem.usage.output_tokens
+
         return {
-            "generated_tests": texto,
-            "input_tokens": mensagem.usage.input_tokens,
-            "output_tokens": mensagem.usage.output_tokens,
+            "generated_tests": _remover_markdown(texto),
+            "input_tokens": tokens_entrada,
+            "output_tokens": tokens_saida,
         }
 
 
 class GeminiClient:
-    """Adaptador para a API do Google Gemini."""
+    """Adaptador para a API do Google Gemini via SDK google-genai.
 
-    def __init__(self, api_key: str, model: str) -> None:
+    Usa thinking_level para controlar o raciocínio do gemini-3.8-flash.
+    effort e thinking_level compartilham a mesma escala (low/medium/high).
+
+    Tokens de raciocínio (thoughts_token_count) são somados aos tokens de saída
+    pois a Google os fatura como saída. Os dois campos são separados no
+    usage_metadata — não há dupla contagem.
+    """
+
+    def __init__(self, api_key: str, model: str, effort: str = "medium") -> None:
         try:
-            import google.generativeai as genai
+            from google import genai as _genai
+            from google.genai import types as _types
         except ImportError as exc:
             raise ImportError(
-                "Pacote 'google-generativeai' não instalado. "
-                "Execute: pip install google-generativeai"
+                "Pacote 'google-genai' não instalado. "
+                "Execute: pip install google-genai"
             ) from exc
-        genai.configure(api_key=api_key)
-        self._modelo = genai.GenerativeModel(model)
+        # HttpRetryOptions.attempts controla quantas tentativas o SDK faz em 503/429/50x.
+        # API_MAX_RETRIES=1 significa 1 tentativa total (sem retentativas automáticas).
+        # http_status_codes=[503] limita retries apenas ao erro de alta demanda do Gemini.
+        self._client = _genai.Client(
+            api_key=api_key,
+            http_options=_types.HttpOptions(
+                timeout=120,
+                retry_options=_types.HttpRetryOptions(
+                    attempts=API_MAX_RETRIES,
+                    http_status_codes=[503],
+                ),
+            ),
+        )
+        self._types = _types
         self._model_name = model
+        self._effort = effort
+        self._thinking_level = effort
+
+    def ping(self) -> dict[str, Any]:
+        """Verifica conectividade sem carregar documentação do JAVAL.
+
+        Usa max_output_tokens=5 para minimizar custo. Retorna
+        {"ok": bool, "latency_ms": int, "error": str | None}.
+        """
+        t0 = time.monotonic()
+        try:
+            config = self._types.GenerateContentConfig(
+                thinking_config=self._types.ThinkingConfig(thinking_level=self._thinking_level),
+                max_output_tokens=5,
+            )
+            self._client.models.generate_content(
+                model=self._model_name,
+                contents="OK",
+                config=config,
+            )
+            return {"ok": True, "latency_ms": int((time.monotonic() - t0) * 1000), "error": None}
+        except Exception as exc:
+            return {"ok": False, "latency_ms": None, "error": type(exc).__name__}
 
     def generate(
         self,
@@ -126,30 +226,42 @@ class GeminiClient:
         execution_feedback: dict | None = None,
     ) -> dict[str, Any]:
         prompt = _montar_prompt(task, previous_tests, execution_feedback)
+        config = self._types.GenerateContentConfig(
+            thinking_config=self._types.ThinkingConfig(thinking_level=self._thinking_level),
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+        )
         try:
-            resposta = self._modelo.generate_content(prompt)
+            resposta = self._client.models.generate_content(
+                model=self._model_name,
+                contents=prompt,
+                config=config,
+            )
         except Exception as exc:
             raise RuntimeError(
                 f"Erro na chamada à API do Gemini (modelo={self._model_name}): {type(exc).__name__}"
             ) from exc
 
-        texto = resposta.text if hasattr(resposta, "text") else ""
+        # .text filtra automaticamente blocos de raciocínio no google-genai SDK.
+        texto = (resposta.text if hasattr(resposta, "text") else None) or ""
         uso = getattr(resposta, "usage_metadata", None)
+        # Campos separados: candidates = saída visível, thoughts = raciocínio.
+        tokens_saida = int(getattr(uso, "candidates_token_count", 0) or 0)
+        tokens_raciocinio = int(getattr(uso, "thoughts_token_count", 0) or 0)
         return {
-            "generated_tests": texto,
+            "generated_tests": _remover_markdown(texto),
             "input_tokens": int(getattr(uso, "prompt_token_count", 0) or 0),
-            "output_tokens": int(getattr(uso, "candidates_token_count", 0) or 0),
+            "output_tokens": tokens_saida + tokens_raciocinio,
         }
 
 
 def criar_cliente(
-    provedor: str, api_key: str, model: str
+    provedor: str, api_key: str, model: str, effort: str = "medium"
 ) -> AnthropicClient | GeminiClient:
     """Instancia o cliente LLM para o provedor indicado."""
     if provedor == "anthropic":
-        return AnthropicClient(api_key=api_key, model=model)
+        return AnthropicClient(api_key=api_key, model=model, effort=effort)
     if provedor == "gemini":
-        return GeminiClient(api_key=api_key, model=model)
+        return GeminiClient(api_key=api_key, model=model, effort=effort)
     raise ValueError(
         f"Provedor desconhecido: {provedor!r}. Use 'anthropic' ou 'gemini'."
     )

@@ -18,7 +18,7 @@ def _selecionar_opcao(opcoes: list[str], titulo: str) -> str:
 
 
 def _executar_experimento():
-    from app.config import MODELOS, obter_chave_api
+    from app.config import ESFORCO, MODELOS, obter_chave_api
     from app.experiment.runner import executar_experimento
     from app.llm import criar_cliente
     from app.tasks.task_loader import load_tasks
@@ -28,10 +28,16 @@ def _executar_experimento():
     )
     model = MODELOS[provedor]
     print(f"  Modelo selecionado: {model}")
+    print(f"  Esforço configurado: {ESFORCO}")
 
     estrategia = _selecionar_opcao(
         ["single-shot", "agentic"], "Estratégias disponíveis"
     )
+
+    piloto_str = _selecionar_opcao(
+        ["sim", "nao"], "Marcar como execução piloto (separada dos resultados oficiais)?"
+    )
+    is_pilot = piloto_str == "sim"
 
     print("\nCarregando tarefas...")
     try:
@@ -48,20 +54,34 @@ def _executar_experimento():
         return
 
     try:
-        client = criar_cliente(provedor, api_key, model)
+        client = criar_cliente(provedor, api_key, model, effort=ESFORCO)
     except ImportError as exc:
         print(f"\nDependência não instalada: {exc}")
         return
 
-    print(f"\nExecutando {estrategia} com {model}...")
+    prefixo = "[PILOTO] " if is_pilot else ""
+    print(f"\n{prefixo}Executando {estrategia} com {model} (esforço={ESFORCO})...")
     for task in tasks:
         print(f"\n  [{task['id']}] {task['title']}")
         try:
-            resultado = executar_experimento(task, client, model, estrategia)
+            resultado = executar_experimento(
+                task=task,
+                client=client,
+                model=model,
+                strategy_name=estrategia,
+                effort=ESFORCO,
+                is_pilot=is_pilot,
+            )
+            status = "✓"
+            exec_ok = resultado.get("execution_result", {}) or {}
+            if not exec_ok.get("success", True):
+                status = "⚠"
             print(
-                f"  ✓  tokens={resultado['total_tokens']} | "
+                f"  {status}  tokens={resultado['total_tokens']} | "
                 f"custo={resultado['estimated_cost']} USD | "
-                f"duração={resultado['duration_seconds']:.2f}s"
+                f"duração={resultado['duration_seconds']:.2f}s | "
+                f"iterações={resultado.get('num_iterations', 1)} | "
+                f"stop={resultado.get('stop_reason', 'n/a')}"
             )
         except Exception as exc:
             print(f"  ✗  Erro: {exc}")
