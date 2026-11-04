@@ -1,4 +1,3 @@
-
 from time import perf_counter
 from typing import Any, Callable
 
@@ -11,6 +10,7 @@ class AgenticStrategy(BaseStrategy):
     def __init__(self, max_iterations: int = 3):
         if isinstance(max_iterations, bool) or not isinstance(max_iterations, int):
             raise TypeError("max_iterations deve ser um inteiro.")
+
         if max_iterations < 1:
             raise ValueError("max_iterations deve ser pelo menos 1.")
 
@@ -28,6 +28,7 @@ class AgenticStrategy(BaseStrategy):
             )
 
         inicio = perf_counter()
+
         chamadas = []
         feedback = None
         testes = None
@@ -35,6 +36,8 @@ class AgenticStrategy(BaseStrategy):
         for _ in range(self.max_iterations):
             inicio_chamada = perf_counter()
 
+            # Na 1ª chamada testes e feedback são None: o prompt é o mesmo do
+            # single-shot (documentação do JAVAL + tarefa).
             resposta = client.generate(
                 task=task,
                 previous_tests=testes,
@@ -43,13 +46,16 @@ class AgenticStrategy(BaseStrategy):
 
             duracao = perf_counter() - inicio_chamada
 
-            chamadas.append({
-                "duration_seconds": duracao,
-                "input_tokens": resposta.get("input_tokens", 0),
-                "output_tokens": resposta.get("output_tokens", 0),
-            })
+            chamadas.append(
+                {
+                    "duration_seconds": duracao,
+                    "input_tokens": resposta.get("input_tokens", 0),
+                    "output_tokens": resposta.get("output_tokens", 0),
+                }
+            )
 
             testes = resposta["generated_tests"]
+
             resultado_execucao = execute_tests(testes)
 
             if resultado_execucao.get("success", False):
