@@ -216,7 +216,8 @@ with tab4:
     colunas_tabela = [
         "experimento_id", "modelo", "estrategia", "tarefa_id", "repeticao",
         "complexidade", "status",
-        "testes_passaram", "testes_falharam", "testes_total", "taxa_sucesso",
+        "resultado_geracao", "resultado_testes", "resultado_agentic",
+        "testes_passaram", "testes_falharam", "testes_erros", "testes_total", "taxa_sucesso",
         "duracao_pytest_s",
         "custo_usd", "tokens_entrada", "tokens_saida", "tokens_total",
         "tempo_execucao_s", "iteracoes", "stop_reason", "piloto",

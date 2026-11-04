@@ -373,3 +373,121 @@ class TestStatusConcluidas:
         (tmp_path / "resultado_s2.json").write_text(json.dumps(resultado), encoding="utf-8")
         df = carregar_resultados(tmp_path)
         assert df.iloc[0]["status"] == "SUCCESS"
+
+
+class TestClassificarResultado:
+    """Regressão: campos resultado_geracao, resultado_testes, resultado_agentic."""
+
+    def _meta(self, tmp_path, exp_id, **kwargs):
+        meta = {"experiment_id": exp_id, **kwargs}
+        (tmp_path / f"meta_{exp_id}.json").write_text(json.dumps(meta), encoding="utf-8")
+        return meta
+
+    # --- resultado_geracao ---
+
+    def test_geracao_concluido_quando_testes_gerados(self, tmp_path):
+        self._meta(tmp_path, "g1", generated_tests="def test_x(): pass",
+                   execution_result={"success": True, "output": "1 passed in 0.1s", "error": None})
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["resultado_geracao"] == "concluido"
+
+    def test_geracao_falha_quando_sem_codigo_e_sem_execucao(self, tmp_path):
+        self._meta(tmp_path, "g2", generated_tests=None, execution_result=None)
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["resultado_geracao"] == "falha_geracao"
+
+    # --- resultado_testes ---
+
+    def test_testes_todos_passaram(self, tmp_path):
+        self._meta(tmp_path, "t1",
+                   execution_result={"success": True, "output": "5 passed in 0.5s", "error": None})
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["resultado_testes"] == "todos_passaram"
+
+    def test_testes_alguns_falharam_1_failed_47_passed(self, tmp_path):
+        """Regressão: TASK-003 single-shot reps 2 e 3 — 1 falha de precisão de timestamp."""
+        output = "....................................F...........                         [100%]\n1 failed, 47 passed in 13.56s\n"
+        self._meta(tmp_path, "t2",
+                   execution_result={"success": False, "output": output, "error": None})
+        df = carregar_resultados(tmp_path)
+        row = df.iloc[0]
+        assert row["resultado_testes"] == "alguns_falharam"
+        assert row["testes_falharam"] == 1
+        assert row["testes_passaram"] == 47
+
+    def test_testes_erro_coleta_syntax_error(self, tmp_path):
+        """Regressão: TASK-003 agentic rep 3 — SyntaxError no arquivo gerado."""
+        output = (
+            "=================================== ERRORS ====================================\n"
+            "_______________________ ERROR collecting test_gerado.py _______________________\n"
+            "E   SyntaxError: invalid syntax\n"
+            "1 error in 0.33s\n"
+        )
+        self._meta(tmp_path, "t3",
+                   execution_result={"success": False, "output": output, "error": None})
+        df = carregar_resultados(tmp_path)
+        row = df.iloc[0]
+        assert row["resultado_testes"] == "erro_coleta"
+        assert row["testes_erros"] == 1
+        assert row["testes_passaram"] == 0
+        assert row["testes_falharam"] == 0
+        assert row["testes_total"] == 1
+
+    def test_testes_nao_executado_quando_sem_execution_result(self, tmp_path):
+        self._meta(tmp_path, "t4", execution_result=None, generated_tests="def test_x(): pass")
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["resultado_testes"] == "nao_executado"
+
+    # --- resultado_agentic ---
+
+    def test_agentic_passou_1a_iter(self, tmp_path):
+        self._meta(tmp_path, "a1", strategy="agentic", stop_reason="tests_passed", num_iterations=1,
+                   execution_result={"success": True, "output": "5 passed in 0.5s", "error": None})
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["resultado_agentic"] == "passou_1a_iter"
+
+    def test_agentic_passou_apos_correcao(self, tmp_path):
+        self._meta(tmp_path, "a2", strategy="agentic", stop_reason="tests_passed", num_iterations=2,
+                   execution_result={"success": True, "output": "44 passed in 2.0s", "error": None})
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["resultado_agentic"] == "passou_apos_correcao"
+
+    def test_agentic_max_iteracoes(self, tmp_path):
+        """Regressão: TASK-003 agentic rep 3 — max_iterations_reached."""
+        output = "1 error in 0.33s\n"
+        self._meta(tmp_path, "a3", strategy="agentic", stop_reason="max_iterations_reached",
+                   num_iterations=3,
+                   execution_result={"success": False, "output": output, "error": None})
+        df = carregar_resultados(tmp_path)
+        row = df.iloc[0]
+        assert row["resultado_agentic"] == "max_iteracoes"
+        assert row["resultado_testes"] == "erro_coleta"
+
+    def test_single_shot_sem_resultado_agentic(self, tmp_path):
+        self._meta(tmp_path, "a4", strategy="single-shot", stop_reason="single_call", num_iterations=1,
+                   execution_result={"success": True, "output": "10 passed in 1.0s", "error": None})
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["resultado_agentic"] is None
+
+    def test_agentic_interrupcao_orcamento(self, tmp_path):
+        self._meta(tmp_path, "a5", strategy="agentic", stop_reason="budget_exceeded", num_iterations=1,
+                   execution_result=None)
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["resultado_agentic"] == "interrupcao_orcamento"
+
+    # --- testes_erros novo campo ---
+
+    def test_testes_erros_presente_no_dataframe(self, tmp_path):
+        output = "1 error in 0.33s\n"
+        self._meta(tmp_path, "e1",
+                   execution_result={"success": False, "output": output, "error": None})
+        df = carregar_resultados(tmp_path)
+        assert "testes_erros" in df.columns
+        assert df.iloc[0]["testes_erros"] == 1
+
+    def test_testes_erros_zero_quando_sem_erros(self, tmp_path):
+        output = "5 passed in 0.5s\n"
+        self._meta(tmp_path, "e2",
+                   execution_result={"success": True, "output": output, "error": None})
+        df = carregar_resultados(tmp_path)
+        assert df.iloc[0]["testes_erros"] == 0
