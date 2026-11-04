@@ -22,14 +22,43 @@ def _selecionar_opcao(opcoes: list[str], titulo: str) -> str:
 
 
 def _consultar_resultados():
-    """Exibe histórico de execuções e avaliações humanas registradas."""
+    """Exibe histórico de execuções, falhas registradas e avaliações humanas."""
     print("\n--- Histórico de Execuções e Avaliações ---")
     pasta_resultados = Path("results")
     pasta_avaliacoes = Path("evaluations")
 
+    # --- Resumo do registro de lote (inclui ERROR/FAILED) ---
+    arquivo_registro = pasta_resultados / "registro_lote.json"
+    if arquivo_registro.exists():
+        try:
+            from app.experiment.batch_registry import RegistroLote
+            reg = RegistroLote(arquivo=str(arquivo_registro))
+            print(f"\n{reg.resumo()}")
+            exps = reg._estado.get("experimentos", {})
+            falhas = {k: v for k, v in exps.items() if v.get("status") in ("ERROR", "FAILED")}
+            if falhas:
+                print("\nExperimentos com falha registrada:")
+                for chave, entrada in sorted(falhas.items()):
+                    tentativas_ant = len(entrada.get("historico_tentativas", []))
+                    hist_str = f" | {tentativas_ant} tentativa(s) anterior(es)" if tentativas_ant else ""
+                    print(
+                        f"  [{entrada.get('status')}] "
+                        f"{entrada.get('task_id')} | {entrada.get('modelo')} | "
+                        f"{entrada.get('estrategia')} | Rep {entrada.get('repeticao')}"
+                        f"{hist_str}"
+                    )
+                    motivo = entrada.get("motivo_falha")
+                    if motivo:
+                        resumo_motivo = motivo[:120] + "..." if len(motivo) > 120 else motivo
+                        print(f"    Motivo: {resumo_motivo}")
+        except Exception as e:
+            print(f"  (Erro ao ler registro de lote: {e})")
+
+    # --- Arquivos de resultado individuais ---
     jsons = list(pasta_resultados.glob("resultado_*.json")) if pasta_resultados.exists() else []
     if not jsons:
-        print("Nenhum resultado encontrado em 'results/'. Execute um experimento primeiro.")
+        print("\nNenhum arquivo de resultado encontrado em 'results/'.")
+        print("-------------------------------------------")
         return
 
     avaliacoes_dict = {}
@@ -43,6 +72,7 @@ def _consultar_resultados():
             except Exception as e:
                 print(f"Erro ao ler avaliação {arq_av.name}: {e}")
 
+    print(f"\nResultados individuais ({len(jsons)} arquivo(s)):")
     for arq_res in sorted(jsons, key=lambda x: x.stat().st_mtime):
         try:
             with arq_res.open(encoding="utf-8") as f:
@@ -124,14 +154,35 @@ def _executar_experimento():
 
     print("\nCarregando tarefas...")
     try:
-        tasks = load_tasks()
+        tasks_todas = load_tasks()
     except Exception as exc:
         print(f"Erro ao carregar tarefas: {exc}")
         return
-    print(f"{len(tasks)} tarefa(s) carregada(s).")
+    print(f"{len(tasks_todas)} tarefa(s) carregada(s).")
 
-    estrategias = ["single-shot", "agentic"]
-    total = len(MODELOS) * len(estrategias) * len(tasks) * NUM_REPETICOES
+    # --- Filtros de execução ---
+    # Provedor
+    provedores_disponiveis = list(MODELOS.keys())  # ["anthropic", "gemini"]
+    opcoes_prov = provedores_disponiveis + ["ambos"]
+    prov_sel = _selecionar_opcao(opcoes_prov, "Qual provedor executar?")
+    if prov_sel == "ambos":
+        modelos_sel = dict(MODELOS)
+    else:
+        modelos_sel = {prov_sel: MODELOS[prov_sel]}
+
+    # Estratégia
+    est_sel = _selecionar_opcao(
+        ["single-shot", "agentic", "ambas"], "Qual estratégia executar?"
+    )
+    estrategias = ["single-shot", "agentic"] if est_sel == "ambas" else [est_sel]
+
+    # Tarefa
+    task_ids = [t["id"] for t in tasks_todas]
+    opcoes_task = task_ids + ["todas"]
+    task_sel = _selecionar_opcao(opcoes_task, "Qual tarefa executar?")
+    tasks = tasks_todas if task_sel == "todas" else [t for t in tasks_todas if t["id"] == task_sel]
+
+    total = len(modelos_sel) * len(estrategias) * len(tasks) * NUM_REPETICOES
 
     # Orçamento global — solicitar teto ao usuário
     if not is_pilot:
@@ -163,15 +214,27 @@ def _executar_experimento():
     print(f"\n{orcamento.resumo()}")
     print(rate_limiter.status())
 
+    # Opção de retentar falhas — somente para lote oficial com erros registrados
+    retentar_erros = False
+    if not is_pilot and registro.tem_erros():
+        print("\n  ⚠  Há experimentos com falha registrada (ERROR/FAILED).")
+        print("  Por padrão, falhas anteriores são puladas para não contaminar as três")
+        print("  repetições planejadas. Uma nova tentativa preserva o histórico anterior.")
+        ret_str = _selecionar_opcao(
+            ["nao", "sim"],
+            "Retentar experimentos com falha registrada nesta execução?"
+        )
+        retentar_erros = ret_str == "sim"
+
     print(
         f"\nSerão realizadas {total} execuções "
-        f"({NUM_REPETICOES} repetições × {len(tasks)} tarefas × "
-        f"{len(estrategias)} estratégias × {len(MODELOS)} modelos)."
+        f"({NUM_REPETICOES} repetições × {len(tasks)} tarefa(s) × "
+        f"{len(estrategias)} estratégia(s) × {len(modelos_sel)} provedor(es))."
     )
 
     clientes: dict = {}
     erros_cliente: dict = {}
-    for provedor, model in MODELOS.items():
+    for provedor, model in modelos_sel.items():
         try:
             api_key = obter_chave_api(provedor)
             clientes[model] = criar_cliente(provedor, api_key, model, effort=ESFORCO)
@@ -181,7 +244,7 @@ def _executar_experimento():
 
     realizadas = 0
     puladas = 0
-    for model in MODELOS.values():
+    for model in modelos_sel.values():
         for estrategia in estrategias:
             for task in tasks:
                 for repeticao in range(1, NUM_REPETICOES + 1):
@@ -193,9 +256,13 @@ def _executar_experimento():
                         f"{task_id} | {model} | {estrategia} | repetição {repeticao}"
                     )
 
-                    # Verificar se já foi concluído (apenas lote oficial)
-                    if not is_pilot and registro.ja_concluido(model, estrategia, task_id, repeticao):
-                        print("  ↩  Já concluído — pulando.")
+                    # Verificar se deve pular (apenas lote oficial)
+                    if not is_pilot and registro.deve_pular(model, estrategia, task_id, repeticao, retentar_erros):
+                        status_reg = registro.status_combinacao(model, estrategia, task_id, repeticao)
+                        if status_reg == "SUCCESS":
+                            print("  ↩  Já concluído (SUCCESS) — pulando.")
+                        else:
+                            print(f"  ⚠  Falha anterior ({status_reg}) — pulando (use 'retentar' para tentar novamente).")
                         puladas += 1
                         continue
 
