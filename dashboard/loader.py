@@ -95,6 +95,7 @@ def _extrair_execucao(execution_result: Any) -> dict[str, Any]:
     failed = execution_result.get("failed")
     total  = execution_result.get("total")
     success = execution_result.get("success")
+    errors_explicit = execution_result.get("errors")
 
     # Tenta parsear a saída textual do pytest quando os campos numéricos ausentes
     parsed: dict[str, Any] = {}
@@ -104,10 +105,12 @@ def _extrair_execucao(execution_result: Any) -> dict[str, Any]:
         if parsed:
             passed = parsed["parsed_passed"]
             failed = parsed["parsed_failed"]
-            total  = passed + failed + parsed["parsed_errors"]
+            errors_explicit = parsed["parsed_errors"]
+            total  = passed + failed + errors_explicit
 
     passed = int(passed or 0)
     failed = int(failed or 0)
+    errors_explicit = int(errors_explicit or 0)
     total  = int(total  or 0)
 
     if total > 0:
@@ -123,12 +126,76 @@ def _extrair_execucao(execution_result: Any) -> dict[str, Any]:
     resultado: dict[str, Any] = {
         "testes_passaram": passed,
         "testes_falharam": failed,
+        "testes_erros": errors_explicit,
         "testes_total": total,
         "taxa_sucesso": taxa,
     }
     if parsed and parsed.get("parsed_duration_s") is not None:
         resultado["duracao_pytest_s"] = parsed["parsed_duration_s"]
     return resultado
+
+
+def _classificar_resultado(
+    meta: dict[str, Any],
+    exec_campos: dict[str, Any],
+) -> dict[str, Any]:
+    """Deriva campos de classificação sem modificar os dados históricos.
+
+    Separa:
+      resultado_geracao  — se a LLM gerou código válido
+      resultado_testes   — resultado da execução do pytest
+      resultado_agentic  — diagnóstico da iteração agentic (apenas para estratégia agentic)
+    """
+    # Geração
+    gerados = meta.get("generated_tests") or ""
+    if gerados and gerados.strip():
+        resultado_geracao = "concluido"
+    elif meta.get("execution_result") is None and not gerados:
+        resultado_geracao = "falha_geracao"
+    else:
+        resultado_geracao = "concluido"
+
+    # Resultado dos testes
+    passaram = int(exec_campos.get("testes_passaram") or 0)
+    falharam = int(exec_campos.get("testes_falharam") or 0)
+    erros    = int(exec_campos.get("testes_erros") or 0)
+    total    = int(exec_campos.get("testes_total") or 0)
+    exec_result = meta.get("execution_result")
+
+    if exec_result is None:
+        resultado_testes = "nao_executado"
+    elif erros > 0 and passaram == 0 and falharam == 0:
+        resultado_testes = "erro_coleta"
+    elif total > 0 and falharam == 0 and erros == 0:
+        resultado_testes = "todos_passaram"
+    elif falharam > 0:
+        resultado_testes = "alguns_falharam"
+    else:
+        resultado_testes = "sem_testes"
+
+    # Resultado agentic
+    estrategia = meta.get("strategy", "")
+    stop_reason = meta.get("stop_reason", "")
+    num_iters = int(meta.get("num_iterations") or 1)
+
+    if estrategia != "agentic":
+        resultado_agentic = None
+    elif stop_reason == "tests_passed" and num_iters == 1:
+        resultado_agentic = "passou_1a_iter"
+    elif stop_reason == "tests_passed" and num_iters > 1:
+        resultado_agentic = "passou_apos_correcao"
+    elif stop_reason == "max_iterations_reached":
+        resultado_agentic = "max_iteracoes"
+    elif stop_reason == "budget_exceeded":
+        resultado_agentic = "interrupcao_orcamento"
+    else:
+        resultado_agentic = "infra_erro"
+
+    return {
+        "resultado_geracao": resultado_geracao,
+        "resultado_testes": resultado_testes,
+        "resultado_agentic": resultado_agentic,
+    }
 
 
 def _carregar_avaliacoes(evaluations_dir: Path | None = None) -> dict[str, dict]:
@@ -202,6 +269,7 @@ def carregar_resultados(results_dir: Path | None = None, evaluations_dir: Path |
 
         exec_res = meta.get("execution_result")
         exec_campos = _extrair_execucao(exec_res)
+        classif = _classificar_resultado(meta, exec_campos)
 
         av = avaliacoes.get(exp_id, {})
         linha: dict[str, Any] = {
@@ -232,6 +300,7 @@ def carregar_resultados(results_dir: Path | None = None, evaluations_dir: Path |
             "avaliacao_correcao": av.get("correcao"),
             "avaliacao_eficacia": av.get("execucao_eficacia"),
             **exec_campos,
+            **classif,
         }
         linhas.append(linha)
 
@@ -252,7 +321,7 @@ def _decimal_or_none(valor: Any) -> float | None:
 def _normalizar_tipos(df: pd.DataFrame) -> pd.DataFrame:
     numericos = ["custo_usd", "tokens_entrada", "tokens_saida", "tokens_total",
                  "tempo_execucao_s", "iteracoes", "num_chamadas",
-                 "testes_passaram", "testes_falharam", "testes_total", "taxa_sucesso",
+                 "testes_passaram", "testes_falharam", "testes_erros", "testes_total", "taxa_sucesso",
                  "duracao_pytest_s",
                  "avaliacao_media", "avaliacao_regras", "avaliacao_cenarios",
                  "avaliacao_correcao", "avaliacao_eficacia"]
@@ -268,8 +337,9 @@ def _dataframe_vazio() -> pd.DataFrame:
         "complexidade", "esforco", "piloto", "status",
         "custo_usd", "tokens_entrada", "tokens_saida", "tokens_total",
         "tempo_execucao_s", "iteracoes", "num_chamadas", "stop_reason",
-        "testes_gerados", "testes_passaram", "testes_falharam", "testes_total",
+        "testes_gerados", "testes_passaram", "testes_falharam", "testes_erros", "testes_total",
         "taxa_sucesso", "duracao_pytest_s",
+        "resultado_geracao", "resultado_testes", "resultado_agentic",
         "avaliacao_media", "avaliacao_regras", "avaliacao_cenarios",
         "avaliacao_correcao", "avaliacao_eficacia",
     ]
