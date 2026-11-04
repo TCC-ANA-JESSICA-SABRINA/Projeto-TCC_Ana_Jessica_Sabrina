@@ -74,6 +74,35 @@ class RegistroLote:
         entrada = self._estado["experimentos"].get(chave)
         return entrada is not None and entrada.get("status") == "SUCCESS"
 
+    def deve_pular(
+        self,
+        modelo: str,
+        estrategia: str,
+        task_id: str,
+        repeticao: int,
+        retentar_erros: bool = False,
+    ) -> bool:
+        """Retorna True se a combinação deve ser pulada no loop de execução.
+
+        Regras:
+          - SUCCESS → sempre pula (experimento concluído, nunca repete).
+          - ERROR / FAILED → pula se retentar_erros=False (padrão);
+            executa novamente apenas se retentar_erros=True foi explicitamente
+            solicitado pelo usuário.
+          - Ausente → não pula (ainda não tentado).
+
+        As três repetições experimentais (repeticao=1,2,3) são independentes:
+        a política se aplica a cada combinação individualmente.
+        """
+        chave = self._chave(modelo, estrategia, task_id, repeticao)
+        entrada = self._estado["experimentos"].get(chave)
+        if entrada is None:
+            return False
+        status = entrada.get("status")
+        if status == "SUCCESS":
+            return True
+        return status in ("ERROR", "FAILED") and not retentar_erros
+
     def status_combinacao(
         self, modelo: str, estrategia: str, task_id: str, repeticao: int
     ) -> str | None:
@@ -81,6 +110,13 @@ class RegistroLote:
         chave = self._chave(modelo, estrategia, task_id, repeticao)
         entrada = self._estado["experimentos"].get(chave)
         return entrada.get("status") if entrada else None
+
+    def tem_erros(self) -> bool:
+        """Retorna True se há qualquer combinação com status ERROR ou FAILED."""
+        return any(
+            v.get("status") in ("ERROR", "FAILED")
+            for v in self._estado["experimentos"].values()
+        )
 
     # ------------------------------------------------------------------
     # Registro
@@ -98,14 +134,29 @@ class RegistroLote:
     ) -> None:
         """Persiste o resultado de uma combinação.
 
-        Não sobrescreve entradas com status SUCCESS.
+        Regras de sobrescrita:
+          - SUCCESS existente → nunca sobrescreve (resultado válido protegido).
+          - ERROR/FAILED existente → move para historico_tentativas antes de registrar
+            a nova tentativa, preservando o rastro completo sem perda de dados.
         """
         chave = self._chave(modelo, estrategia, task_id, repeticao)
         entrada_existente = self._estado["experimentos"].get(chave)
         if entrada_existente and entrada_existente.get("status") == "SUCCESS":
-            # Nunca sobrescreve um resultado bem-sucedido
             return
-        self._estado["experimentos"][chave] = {
+
+        # Preserva histórico quando há retentativa após ERROR/FAILED
+        historico: list[dict] = []
+        if entrada_existente:
+            # Mantém o histórico acumulado de tentativas anteriores
+            historico = list(entrada_existente.get("historico_tentativas", []))
+            # Move a entrada atual (sem o campo historico) para o histórico
+            tentativa_anterior = {
+                k: v for k, v in entrada_existente.items()
+                if k != "historico_tentativas"
+            }
+            historico.append(tentativa_anterior)
+
+        nova_entrada: dict[str, Any] = {
             "modelo": modelo,
             "estrategia": estrategia,
             "task_id": task_id,
@@ -114,6 +165,10 @@ class RegistroLote:
             "experiment_id": experiment_id,
             "motivo_falha": motivo_falha,
         }
+        if historico:
+            nova_entrada["historico_tentativas"] = historico
+
+        self._estado["experimentos"][chave] = nova_entrada
         self._salvar()
 
     # ------------------------------------------------------------------
@@ -131,14 +186,20 @@ class RegistroLote:
         ]
 
     def resumo(self) -> str:
+        """Exibe contagem por status, diferenciando tipos de falha.
+
+        SUCCESS  = experimento concluído (testes gerados e executados).
+        ERROR    = falha de API/infraestrutura antes da geração (ex: 503, timeout).
+        FAILED   = interrompido por controle interno (orçamento, rate limit).
+        """
         exps = self._estado["experimentos"]
         total = len(exps)
         concluidos = sum(1 for v in exps.values() if v.get("status") == "SUCCESS")
-        falhos = sum(
-            1 for v in exps.values() if v.get("status") in ("FAILED", "ERROR")
-        )
-        pendentes = 0  # não pode calcular sem lista total
+        erros_api  = sum(1 for v in exps.values() if v.get("status") == "ERROR")
+        interrompidos = sum(1 for v in exps.values() if v.get("status") == "FAILED")
         return (
             f"Registro do lote: {total} combinações registradas | "
-            f"{concluidos} concluídas | {falhos} com falha"
+            f"{concluidos} concluídas (SUCCESS) | "
+            f"{erros_api} falhas de API (ERROR) | "
+            f"{interrompidos} interrompidas (FAILED)"
         )

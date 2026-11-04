@@ -244,11 +244,10 @@ class GeminiClient:
             )
         except Exception as exc:
             tipo = type(exc).__name__
-            # Classifica o erro para facilitar tratamento pelo chamador.
-            # ReadTimeout/ConnectTimeout → caller pode registrar custo desconhecido.
-            # 429 → caller deve respeitar Retry-After e não tentar novamente.
+            # Inclui o código HTTP e a mensagem original para rastreabilidade no registro de lote.
+            # A chave de API não aparece em mensagens de erro do SDK google-genai.
             raise RuntimeError(
-                f"Erro na chamada à API do Gemini (modelo={self._model_name}): {tipo}"
+                f"Erro na chamada à API do Gemini (modelo={self._model_name}): {tipo}: {exc}"
             ) from exc
 
         # .text filtra automaticamente blocos de raciocínio no google-genai SDK.
