@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import patch, MagicMock
 
-from app.executor.test_executor import Executor as TestExecutor
+from app.executor.executor import Executor as TestExecutor
 
 
 class TestTestExecutor:
@@ -30,7 +30,7 @@ class TestTestExecutor:
     def test_timeout_simulado(self):
         import subprocess
         executor = TestExecutor(timeout=5)
-        with patch("app.executor.test_executor.subprocess.run",
+        with patch("app.executor.executor.subprocess.run",
                    side_effect=subprocess.TimeoutExpired(cmd="pytest", timeout=5)):
             resultado = executor.execute("def test_x(): pass")
         assert resultado["success"] is False
@@ -38,7 +38,7 @@ class TestTestExecutor:
 
     def test_falha_ao_iniciar_subprocesso(self):
         executor = TestExecutor(timeout=5)
-        with patch("app.executor.test_executor.subprocess.run",
+        with patch("app.executor.executor.subprocess.run",
                    side_effect=OSError("não encontrado")):
             resultado = executor.execute("def test_x(): pass")
         assert resultado["success"] is False

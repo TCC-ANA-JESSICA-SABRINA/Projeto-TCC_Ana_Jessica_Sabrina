@@ -47,6 +47,9 @@ EXECUTOR_TIMEOUT_SEGUNDOS: int = 30
 # Número máximo de iterações da estratégia agentic.
 AGENTIC_MAX_ITERATIONS: int = 3
 
+# Repetições independentes por combinação tarefa/modelo/estratégia.
+NUM_REPETICOES: int = 3
+
 # ---------------------------------------------------------------------------
 # Controles de consumo
 # ---------------------------------------------------------------------------

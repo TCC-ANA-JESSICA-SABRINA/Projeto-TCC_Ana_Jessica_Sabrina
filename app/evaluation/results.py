@@ -8,10 +8,12 @@ from math import isfinite
 from pathlib import Path
 from uuid import uuid4
 
+STATUS_VALIDOS = (None, "SUCCESS", "LLM_ERROR", "EXECUTION_ERROR", "TIMEOUT")
+
 CAMPOS = (
     "experiment_id", "task_id", "model", "strategy", "duration_seconds",
     "input_tokens", "output_tokens", "total_tokens", "estimated_cost",
-    "generated_tests",
+    "generated_tests", "status", "error_message", "repetition",
 )
 
 
@@ -24,12 +26,18 @@ def _preparar(resultado):
     for campo, valor in registro.items():
         if isinstance(valor, str) and valor == "":
             registro[campo] = None
-    for campo in ("experiment_id", "task_id", "model", "strategy", "generated_tests"):
+    for campo in ("experiment_id", "task_id", "model", "strategy", "generated_tests", "status", "error_message"):
         valor = registro[campo]
         if valor is not None and not isinstance(valor, str):
             raise TypeError(f"{campo} deve ser texto ou None.")
     if registro["strategy"] not in (None, "single-shot", "agentic"):
         raise ValueError("strategy deve ser single-shot ou agentic.")
+    if registro["status"] not in STATUS_VALIDOS:
+        raise ValueError("status deve ser SUCCESS, LLM_ERROR, EXECUTION_ERROR, TIMEOUT ou None.")
+    repetition = registro["repetition"]
+    if repetition is not None:
+        if isinstance(repetition, bool) or not isinstance(repetition, int) or repetition < 1:
+            raise ValueError("repetition deve ser inteiro positivo ou None.")
     for campo in ("input_tokens", "output_tokens", "total_tokens"):
         valor = registro[campo]
         if valor is not None:
@@ -125,3 +133,118 @@ def salvar_resultados_csv(resultados, diretorio="results") -> Path:
         writer.writerows(registros)
 
     return _gravar(diretorio, "resultados", "csv", escrever)
+
+
+def salvar_avaliacao_json(avaliacao, diretorio="evaluations") -> Path:
+    """Valida, calcula a média e salva a avaliação humana em um JSON.
+
+    Critérios obrigatórios: regras_negocio, cenarios, correcao, execucao_eficacia.
+    Cada critério deve ter nota entre 0 e 5. A média é calculada e adicionada.
+    """
+    if not isinstance(avaliacao, Mapping):
+        raise TypeError("A avaliação deve ser um dicionário.")
+    if "experiment_id" not in avaliacao:
+        raise ValueError("A avaliação deve conter o experiment_id.")
+
+    criterios = ["regras_negocio", "cenarios", "correcao", "execucao_eficacia"]
+    for criterio in criterios:
+        if criterio not in avaliacao:
+            raise ValueError(f"O critério '{criterio}' é obrigatório.")
+        valor = avaliacao[criterio]
+        if not isinstance(valor, (int, float)) or not (0 <= valor <= 5):
+            raise ValueError(f"O valor de '{criterio}' deve estar entre 0 e 5. Recebido: {valor}")
+
+    registro = dict(avaliacao)
+    soma = sum(registro[c] for c in criterios)
+    registro["media"] = round(soma / len(criterios), 2)
+
+    destino = Path(diretorio)
+    destino.mkdir(parents=True, exist_ok=True)
+    exp_id = registro["experiment_id"]
+    caminho = destino / f"avaliacao_{exp_id}.json"
+    # Permite sobrescrever: a avaliação humana pode ser corrigida.
+    with caminho.open("w", encoding="utf-8") as f:
+        json.dump(registro, f, ensure_ascii=False, allow_nan=False, indent=2)
+    return caminho
+
+
+def salvar_execucao_organizada(resultado, tarefa, diretorio="results") -> Path:
+    """Salva texto gerado e metadados em estrutura hierárquica por provider/estratégia/complexidade.
+
+    Estrutura: results/<provider>/<strategy>/<complexidade>/<nome_pasta>/
+      - <nome>.txt           : código gerado pela LLM (preservado sem transformações)
+      - <nome>.metadata.json : metadados da execução (sem o campo generated_tests)
+
+    O nome_pasta inclui task_slug, complexidade, repetição e experiment_id para garantir
+    unicidade e rastreabilidade. Lança OSError com limpeza em caso de falha parcial.
+    """
+    import re
+    import unicodedata
+
+    registro = _preparar(resultado)
+    gerado = registro["generated_tests"]
+
+    def slug(valor):
+        texto = unicodedata.normalize("NFKD", str(valor or "desconhecido"))
+        texto = "".join(c for c in texto if not unicodedata.combining(c))
+        texto = re.sub(r"[^a-zA-Z0-9]+", "-", texto).strip("-").lower()
+        return texto or "desconhecido"
+
+    modelo = registro["model"] or "desconhecido"
+    if modelo.lower().startswith("claude-"):
+        provedor = "claude"
+    elif modelo.lower().startswith("gemini-"):
+        provedor = "gemini"
+    else:
+        provedor = slug(modelo)
+
+    complexidade_map = {
+        "low": "baixa", "medium": "media", "high": "alta",
+        "baixa": "baixa", "media": "media", "média": "media", "alta": "alta",
+    }
+    complexidade = complexidade_map.get(
+        str(tarefa.get("complexity", "")).lower(),
+        slug(tarefa.get("complexity")) or "desconhecida",
+    )
+    task_slug = slug(tarefa.get("id", "task"))
+    repeticao = registro["repetition"] or 1
+    base = Path(diretorio) / provedor / slug(registro["strategy"]) / complexidade
+    base.mkdir(parents=True, exist_ok=True)
+
+    nome_base = f"{task_slug}-{complexidade}-run-{repeticao:02d}"
+    nome = f"{nome_base}-{registro['experiment_id']}"
+    pasta = base / nome
+    pasta.mkdir(exist_ok=True)
+
+    texto_path = None
+    artefatos_criados = []
+    try:
+        if gerado is not None:
+            texto_path = pasta / f"{nome}.txt"
+            with texto_path.open("x", encoding="utf-8", newline="") as arq:
+                arq.write(gerado)
+            artefatos_criados.append(texto_path)
+
+        metadados = {c: v for c, v in registro.items() if c != "generated_tests"}
+        metadados.update({
+            "provider": provedor,
+            "complexity": complexidade,
+            "repetition": repeticao,
+            "generated_tests_file": texto_path.name if texto_path else None,
+        })
+        meta_path = pasta / f"{nome}.metadata.json"
+        with meta_path.open("x", encoding="utf-8", newline="") as arq:
+            json.dump(metadados, arq, ensure_ascii=False, allow_nan=False, indent=2)
+        artefatos_criados.append(meta_path)
+    except OSError:
+        for artefato in artefatos_criados:
+            try:
+                artefato.unlink()
+            except OSError:
+                pass
+        try:
+            pasta.rmdir()
+        except OSError:
+            pass
+        raise
+    return pasta
