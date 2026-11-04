@@ -60,23 +60,40 @@ class BudgetExceedido(RuntimeError):
 
 
 class _ClienteComOrcamento:
-    """Proxy de cliente LLM que interrompe novas chamadas ao exceder o orçamento.
+    """Proxy de cliente LLM que aplica controles por chamada.
 
-    Envolve qualquer cliente compatível (AnthropicClient, GeminiClient ou fake)
-    sem alterar a interface pública. O custo é acumulado chamada a chamada usando
-    os tokens retornados por cada resposta. A primeira chamada sempre é permitida
-    (gasto inicial = 0); o bloqueio ocorre antes das chamadas seguintes.
+    Aplica, em ordem, antes de cada chamada ao LLM:
+      1. Orçamento individual do experimento (limite por experimento).
+      2. Orçamento global do lote (considera gasto registrado + pendente deste experimento).
+      3. Rate limiter (pausa preventiva por RPM/TPM/RPD).
 
-    Como o custo real só é conhecido após a resposta, o controle é preventivo:
-    não garante um teto financeiro exato, mas evita que o gasto cresça sem limite.
+    Após cada chamada bem-sucedida:
+      - Acumula custo individual.
+      - Notifica rate limiter (tokens reais).
+
+    Após falhas:
+      - Timeout/ReadTimeout → notifica rate_limiter.apos_erro_timeout() (sem retry).
+      - 429 → rate_limiter.apos_erro_429() levanta RateLimitExcedido (sem retry).
+
+    O controle de orçamento é PREVENTIVO: o custo real só é conhecido após a resposta.
+    A última chamada que ultrapassa o teto já foi concluída antes do bloqueio.
     """
 
-    def __init__(self, client: Any, model: str, limite: Decimal) -> None:
+    def __init__(
+        self,
+        client: Any,
+        model: str,
+        limite: Decimal,
+        rate_limiter: Any | None = None,
+        orcamento_global: Any | None = None,
+    ) -> None:
         self._client = client
         self._model = model
         self._limite = limite
         self._gasto_acumulado: Decimal = Decimal("0")
         self._preco_entrada, self._preco_saida = _obter_precos(model)
+        self._rate_limiter = rate_limiter
+        self._orcamento_global = orcamento_global
 
     @property
     def gasto_acumulado(self) -> Decimal:
@@ -91,15 +108,35 @@ class _ClienteComOrcamento:
         previous_tests: str | None = None,
         execution_feedback: dict | None = None,
     ) -> dict[str, Any]:
-        # Verifica antes de cada chamada (exceto a primeira, quando gasto=0).
+        # 1. Orçamento individual — bloqueia antes de chamadas subsequentes.
         if self._gasto_acumulado >= self._limite:
             raise BudgetExceedido(self._gasto_acumulado, self._limite)
 
-        resposta = self._client.generate(
-            task=task,
-            previous_tests=previous_tests,
-            execution_feedback=execution_feedback,
-        )
+        # 2. Orçamento global — inclui o gasto pendente deste experimento,
+        #    impedindo que iterações agentic ultrapassem o teto global.
+        if self._orcamento_global is not None:
+            self._orcamento_global.verificar_com_pendente(self._gasto_acumulado)
+
+        # 3. Rate limiter — pausa preventiva por RPM/TPM/RPD.
+        if self._rate_limiter is not None:
+            self._rate_limiter.antes_da_chamada(tokens_estimados=0)
+
+        try:
+            resposta = self._client.generate(
+                task=task,
+                previous_tests=previous_tests,
+                execution_feedback=execution_feedback,
+            )
+        except Exception as exc:
+            msg = str(exc)
+            tipo = type(exc).__name__
+            if self._rate_limiter is not None:
+                if "429" in msg:
+                    # Levanta RateLimitExcedido (sem retry automático).
+                    self._rate_limiter.apos_erro_429()
+                elif "Timeout" in tipo or "Timeout" in msg or "timeout" in msg.lower():
+                    self._rate_limiter.apos_erro_timeout()
+            raise
 
         # Acumula custo com base nos tokens desta resposta.
         custo_chamada = calcular_custo(
@@ -109,6 +146,12 @@ class _ClienteComOrcamento:
             self._preco_saida,
         )
         self._gasto_acumulado += custo_chamada
+
+        # Notifica rate limiter com tokens reais consumidos.
+        if self._rate_limiter is not None:
+            tokens_reais = int(resposta.get("input_tokens", 0)) + int(resposta.get("output_tokens", 0))
+            self._rate_limiter.apos_chamada_ok(tokens_reais=tokens_reais)
+
         return resposta
 
 
@@ -164,6 +207,8 @@ def executar_experimento(
     repetition: int | None = None,
     is_pilot: bool = False,
     limite_orcamento: Decimal | None = None,
+    rate_limiter: Any | None = None,
+    orcamento_global: Any | None = None,
 ) -> dict[str, Any]:
     """
     Executa single-shot ou agentic para uma tarefa, calcula métricas e persiste.
@@ -183,6 +228,10 @@ def executar_experimento(
     limite_orcamento   : teto de custo (USD) para este experimento; se None, usa
                          CUSTO_LIMITE_LOTE_USD de config.py. Passe Decimal("Infinity")
                          para desativar. O controle é PREVENTIVO (veja BudgetExceedido).
+    rate_limiter       : GeminiRateLimiter opcional; se fornecido, é aplicado a cada
+                         chamada individual, inclusive dentro de iterações agentic.
+    orcamento_global   : ControladorOrcamentoGlobal opcional; verifica gasto registrado
+                         + pendente deste experimento antes de cada chamada.
 
     Retorna o dict com campos padrão + metadados estendidos.
     Levanta BudgetExceedido se o limite for atingido antes de concluir.
@@ -191,12 +240,28 @@ def executar_experimento(
         execute_tests = TestExecutor().execute
 
     limite = limite_orcamento if limite_orcamento is not None else CUSTO_LIMITE_LOTE_USD
-    cliente_controlado = _ClienteComOrcamento(client, model, limite)
+    cliente_controlado = _ClienteComOrcamento(
+        client, model, limite,
+        rate_limiter=rate_limiter,
+        orcamento_global=orcamento_global,
+    )
 
     inicio = perf_counter()
     execution_result: dict | None = None
     budget_excedido = False
     gasto_no_bloqueio: Decimal | None = None
+
+    # Wrapper para capturar o resultado completo da última execução pytest no agentic.
+    # AgenticStrategy.generate() só retorna execution_success/execution_error —
+    # o wrapper intercepta cada chamada a execute_tests e preserva o dict completo,
+    # que inclui "output" (saída do pytest), "passed", "failed" etc. quando presentes.
+    _ultimo_execution_result: list[dict] = []  # lista mutável para closure
+
+    def _execute_tests_rastreado(code: str) -> dict:
+        resultado = execute_tests(code)
+        _ultimo_execution_result.clear()
+        _ultimo_execution_result.append(resultado)
+        return resultado
 
     try:
         if strategy_name == "single-shot":
@@ -206,8 +271,13 @@ def executar_experimento(
             saida = AgenticStrategy(max_iterations=AGENTIC_MAX_ITERATIONS).generate(
                 task=task,
                 client=cliente_controlado,
-                execute_tests=execute_tests,
+                execute_tests=_execute_tests_rastreado,
             )
+            # Resultado completo da última iteração (output, passed, failed, etc.).
+            execution_result = _ultimo_execution_result[0] if _ultimo_execution_result else {
+                "success": saida.get("execution_success", False),
+                "error": saida.get("execution_error"),
+            }
         else:
             raise ValueError(
                 f"Estratégia desconhecida: {strategy_name!r}. Use 'single-shot' ou 'agentic'."

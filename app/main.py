@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from pathlib import Path
 
 
@@ -104,7 +105,15 @@ def _registrar_avaliacao(exp_id: str):
 
 def _executar_experimento():
     from app.config import ESFORCO, MODELOS, NUM_REPETICOES, obter_chave_api
-    from app.experiment.runner import executar_experimento
+    from app.experiment.batch_registry import RegistroLote
+    from app.experiment.budget import ControladorOrcamentoGlobal, OrcamentoGlobalExcedido
+    from app.experiment.rate_limiter import (
+        GeminiRateLimiter,
+        QuotaDiariaEsgotada,
+        RateLimitExcedido,
+        criar_rate_limiter_gemini,
+    )
+    from app.experiment.runner import BudgetExceedido, executar_experimento
     from app.llm import criar_cliente
     from app.tasks.task_loader import load_tasks
 
@@ -123,6 +132,37 @@ def _executar_experimento():
 
     estrategias = ["single-shot", "agentic"]
     total = len(MODELOS) * len(estrategias) * len(tasks) * NUM_REPETICOES
+
+    # Orçamento global — solicitar teto ao usuário
+    if not is_pilot:
+        print(f"\nTotal de execuções planejadas: {total}")
+        print("Configure o teto global de orçamento (USD) para o lote.")
+        print("  Digite um valor (ex: 10.00) ou pressione Enter para continuar sem teto global.")
+        teto_str = input("  Teto global (USD): ").strip()
+        if teto_str:
+            try:
+                teto_global = Decimal(teto_str)
+            except Exception:
+                print("  Valor inválido. Continuando sem teto global.")
+                teto_global = None
+        else:
+            teto_global = None
+    else:
+        teto_global = None
+
+    pasta_resultados = "results/piloto" if is_pilot else "results"
+    arquivo_orcamento = f"{pasta_resultados}/orcamento_global.json"
+    arquivo_registro = f"{pasta_resultados}/registro_lote.json"
+
+    orcamento = ControladorOrcamentoGlobal(
+        limite_usd=teto_global, arquivo_estado=arquivo_orcamento
+    )
+    registro = RegistroLote(arquivo=arquivo_registro)
+    rate_limiter = criar_rate_limiter_gemini()
+
+    print(f"\n{orcamento.resumo()}")
+    print(rate_limiter.status())
+
     print(
         f"\nSerão realizadas {total} execuções "
         f"({NUM_REPETICOES} repetições × {len(tasks)} tarefas × "
@@ -140,27 +180,55 @@ def _executar_experimento():
             print(f"  ⚠  {model}: {exc}")
 
     realizadas = 0
+    puladas = 0
     for model in MODELOS.values():
         for estrategia in estrategias:
             for task in tasks:
                 for repeticao in range(1, NUM_REPETICOES + 1):
                     realizadas += 1
+                    task_id = task["id"]
                     prefixo = "[PILOTO] " if is_pilot else ""
                     print(
                         f"\n{prefixo}[{realizadas}/{total}] "
-                        f"{task['id']} | {model} | {estrategia} | repetição {repeticao}"
+                        f"{task_id} | {model} | {estrategia} | repetição {repeticao}"
                     )
+
+                    # Verificar se já foi concluído (apenas lote oficial)
+                    if not is_pilot and registro.ja_concluido(model, estrategia, task_id, repeticao):
+                        print("  ↩  Já concluído — pulando.")
+                        puladas += 1
+                        continue
+
+                    # Verificar orçamento global preventivamente
+                    try:
+                        orcamento.verificar_antes_de_iniciar()
+                    except OrcamentoGlobalExcedido as exc:
+                        print(f"  ✗  {exc}")
+                        print("  Lote interrompido por orçamento global. Resultados anteriores preservados.")
+                        return
+
+                    # Verificação de quota diária (RPD) antes de iniciar o experimento.
+                    # O rate_limiter também é passado ao executar_experimento para
+                    # controle por chamada (inclusive iterações agentic).
+                    if "gemini" in model.lower():
+                        try:
+                            rate_limiter.antes_da_chamada()
+                        except QuotaDiariaEsgotada as exc:
+                            print(f"  ✗  {exc}")
+                            return
+
                     erro = erros_cliente.get(model)
                     if erro:
 
                         class _ClienteIndisponivel:
-                            def generate(self, *args, **kwargs):
+                            def generate(self, *a, **kw):
                                 raise RuntimeError(erro)
 
                         client = _ClienteIndisponivel()
                     else:
                         client = clientes[model]
 
+                    custo_experimento: Decimal | None = None
                     try:
                         resultado = executar_experimento(
                             task=task,
@@ -171,24 +239,100 @@ def _executar_experimento():
                             repetition=repeticao,
                             is_pilot=is_pilot,
                             complexity=task.get("complexity"),
+                            rate_limiter=rate_limiter if "gemini" in model.lower() else None,
+                            orcamento_global=orcamento,
                         )
+                        custo_experimento = Decimal(resultado.get("estimated_cost") or "0")
                         exec_ok = resultado.get("execution_result") or {}
                         status_icon = "✓" if exec_ok.get("success", True) else "⚠"
                         print(
                             f"  {status_icon}  tokens={resultado['total_tokens']} | "
-                            f"custo={resultado['estimated_cost']} USD | "
+                            f"custo=${resultado['estimated_cost']} USD | "
                             f"duração={resultado['duration_seconds']:.2f}s | "
                             f"stop={resultado.get('stop_reason', 'n/a')}"
                         )
+
+                        # Registrar no orçamento global
+                        orcamento.registrar_experimento(
+                            experiment_id=resultado.get("experiment_id", ""),
+                            custo_usd=custo_experimento,
+                            modelo=model, estrategia=estrategia,
+                            task_id=task_id, repeticao=repeticao,
+                            status="SUCCESS",
+                        )
+
+                        # Registrar no registro de lote
+                        if not is_pilot:
+                            registro.registrar(
+                                model, estrategia, task_id, repeticao,
+                                status="SUCCESS",
+                                experiment_id=resultado.get("experiment_id"),
+                            )
+
                         exp_id = resultado.get("experiment_id")
                         if exp_id and exec_ok.get("success"):
                             deseja = input("  Registrar avaliação humana? (s/n): ").strip().lower()
                             if deseja == "s":
                                 _registrar_avaliacao(exp_id)
-                    except Exception as exc:
-                        print(f"  ✗  Erro: {exc}")
 
-    print("\nExperimento concluído. Resultados salvos em results/")
+                    except RateLimitExcedido as exc:
+                        print(f"  ✗  {exc}")
+                        if "gemini" in model.lower():
+                            rate_limiter.apos_erro_timeout()
+                        if not is_pilot:
+                            registro.registrar(
+                                model, estrategia, task_id, repeticao,
+                                status="FAILED", motivo_falha=str(exc)
+                            )
+                        orcamento.registrar_experimento(
+                            "", custo_usd=None, modelo=model, estrategia=estrategia,
+                            task_id=task_id, repeticao=repeticao, status="FAILED",
+                            motivo_interrupcao=str(exc),
+                        )
+                        print("  Interrompendo lote por rate limit 429.")
+                        return
+
+                    except QuotaDiariaEsgotada as exc:
+                        print(f"  ✗  {exc}")
+                        return
+
+                    except BudgetExceedido as exc:
+                        print(f"  ✗  Orçamento individual excedido: {exc}")
+                        if not is_pilot:
+                            registro.registrar(
+                                model, estrategia, task_id, repeticao,
+                                status="FAILED", motivo_falha=str(exc)
+                            )
+
+                    except RuntimeError as exc:
+                        msg = str(exc)
+                        # Timeout sem resposta → custo desconhecido
+                        custo_registro = None if ("Timeout" in msg or "ReadTimeout" in msg) else Decimal("0")
+                        print(f"  ✗  Erro: {msg}")
+                        if "gemini" in model.lower() and "Timeout" in msg:
+                            rate_limiter.apos_erro_timeout()
+                        orcamento.registrar_experimento(
+                            "", custo_usd=custo_registro, modelo=model, estrategia=estrategia,
+                            task_id=task_id, repeticao=repeticao, status="ERROR",
+                            motivo_interrupcao=msg,
+                        )
+                        if not is_pilot:
+                            registro.registrar(
+                                model, estrategia, task_id, repeticao,
+                                status="ERROR", motivo_falha=msg
+                            )
+
+                    except Exception as exc:
+                        print(f"  ✗  Erro inesperado: {exc}")
+                        if not is_pilot:
+                            registro.registrar(
+                                model, estrategia, task_id, repeticao,
+                                status="ERROR", motivo_falha=str(exc)
+                            )
+
+    print(f"\nLote concluído. {realizadas - puladas} executadas, {puladas} puladas.")
+    print(orcamento.resumo())
+    print(f"Resultados salvos em {pasta_resultados}/")
 
 
 def main():

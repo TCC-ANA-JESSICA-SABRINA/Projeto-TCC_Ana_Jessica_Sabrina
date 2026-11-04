@@ -12,7 +12,7 @@ import re
 import time
 from typing import Any
 
-from app.config import API_MAX_RETRIES, MAX_OUTPUT_TOKENS
+from app.config import API_MAX_RETRIES, GEMINI_TIMEOUT_MS, MAX_OUTPUT_TOKENS
 from app.context.document_loader import carregar_contexto_javal
 
 
@@ -180,16 +180,22 @@ class GeminiClient:
                 "Pacote 'google-genai' não instalado. "
                 "Execute: pip install google-genai"
             ) from exc
-        # HttpRetryOptions.attempts controla quantas tentativas o SDK faz em 503/429/50x.
-        # API_MAX_RETRIES=1 significa 1 tentativa total (sem retentativas automáticas).
-        # http_status_codes=[503] limita retries apenas ao erro de alta demanda do Gemini.
+        # HttpOptions.timeout é em MILISSEGUNDOS no SDK google-genai >= 1.0.
+        # GEMINI_TIMEOUT_MS padrão = 300_000 ms (300 s).
+        #
+        # Política de retry: attempts=1 (via API_MAX_RETRIES) = UMA única chamada
+        # por autorização, sem retentativas automáticas para nenhum código HTTP.
+        # O mecanismo interno do SDK (tenacity) fica visível no traceback mesmo com
+        # 1 tentativa — isso é estrutural, não indica que houve retry.
+        # http_status_codes=[999] garante que nenhum código real aciona retentativa,
+        # mesmo que a lógica de stop mude no futuro.
         self._client = _genai.Client(
             api_key=api_key,
             http_options=_types.HttpOptions(
-                timeout=120,
+                timeout=GEMINI_TIMEOUT_MS,
                 retry_options=_types.HttpRetryOptions(
-                    attempts=API_MAX_RETRIES,
-                    http_status_codes=[503],
+                    attempts=1,
+                    http_status_codes=[999],
                 ),
             ),
         )
@@ -237,8 +243,12 @@ class GeminiClient:
                 config=config,
             )
         except Exception as exc:
+            tipo = type(exc).__name__
+            # Classifica o erro para facilitar tratamento pelo chamador.
+            # ReadTimeout/ConnectTimeout → caller pode registrar custo desconhecido.
+            # 429 → caller deve respeitar Retry-After e não tentar novamente.
             raise RuntimeError(
-                f"Erro na chamada à API do Gemini (modelo={self._model_name}): {type(exc).__name__}"
+                f"Erro na chamada à API do Gemini (modelo={self._model_name}): {tipo}"
             ) from exc
 
         # .text filtra automaticamente blocos de raciocínio no google-genai SDK.
