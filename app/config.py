@@ -1,14 +1,9 @@
 """Configuração centralizada: IDs de modelos, preços e parâmetros do experimento.
 
-ATENÇÃO — preços: os valores abaixo são referências documentadas publicamente
-em novembro de 2026. Confirme os preços vigentes antes de interpretar resultados
-de custo como definitivos. Não altere esta constante para contornar falhas de
-autenticação; use as variáveis de ambiente corretas.
-
-ATENÇÃO — modelo Gemini: o modelo "Gemini 3.8 Flash" aprovado pelo orientador
-não corresponde a nenhum ID oficial conhecido na API do Google até novembro de 2026.
-O ID "gemini-2.0-flash" é o modelo Flash atual mais próximo. VERIFIQUE em
-https://ai.google.dev/gemini-api/docs/models ANTES das execuções oficiais.
+Preços são referências documentadas publicamente em novembro de 2026.
+Confirme os preços vigentes antes de interpretar resultados de custo como definitivos.
+Não altere esta constante para contornar falhas de autenticação; use as variáveis de
+ambiente corretas.
 """
 
 import os
@@ -16,13 +11,10 @@ from decimal import Decimal
 
 # IDs de modelo por provedor.
 # Anthropic: https://docs.anthropic.com/en/docs/about-claude/models
-# Google:    https://ai.google.dev/gemini-api/docs/models
-#
-# ATENÇÃO: o modelo "Gemini 3.8 Flash" aprovado pelo orientador pode corresponder
-# a um ID diferente de "gemini-2.0-flash". Confirme o ID exato antes do experimento.
+# Google:    https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash
 MODELOS: dict[str, str] = {
     "anthropic": "claude-sonnet-5-5",
-    "gemini": "gemini-2.0-flash",   # VERIFICAR: orientador aprovou "Gemini 3.8 Flash"
+    "gemini": "gemini-3.8-flash",
 }
 
 # Nível de esforço configurado para o experimento (medium = aprovado pelo orientador).
@@ -30,21 +22,22 @@ ESFORCO: str = "medium"
 
 # Preços por token individual em USD (= preço por milhão / 1_000_000).
 # Fonte: documentação dos provedores (nov/2026). Moeda: USD.
-# claude-sonnet-5-5: https://docs.anthropic.com/en/docs/about-claude/models
-# gemini-2.0-flash:  https://ai.google.dev/gemini-api/docs/pricing
+# claude-sonnet-5-5:  https://docs.anthropic.com/en/docs/about-claude/models
+# gemini-3.8-flash:   https://ai.google.dev/gemini-api/docs/pricing
+#   Tarifa padrão vigente até 31/12/2026: entrada $0.75/1M, saída $3.75/1M.
+#   Tokens de raciocínio (thinking) são faturados como saída pela Google.
 PRECOS: dict[str, dict] = {
     "claude-sonnet-5-5": {
-        "entrada_por_token": Decimal("0.000002"),    # $2.00 / 1M tokens entrada
-        "saida_por_token":   Decimal("0.00001"),     # $10.00 / 1M tokens saída
+        "entrada_por_token": Decimal("0.000002"),      # $2.00 / 1M tokens entrada
+        "saida_por_token":   Decimal("0.00001"),       # $10.00 / 1M tokens saída
         "moeda": "USD",
         "fonte": "https://docs.anthropic.com/en/docs/about-claude/models (nov/2026)",
     },
-    # ATENÇÃO: confirme o ID exato do modelo Gemini e os preços antes do experimento.
-    "gemini-2.0-flash": {
-        "entrada_por_token": Decimal("0.0000001"),   # $0.10 / 1M tokens entrada
-        "saida_por_token":   Decimal("0.0000004"),   # $0.40 / 1M tokens saída
+    "gemini-3.8-flash": {
+        "entrada_por_token": Decimal("0.00000075"),    # $0.75 / 1M tokens entrada
+        "saida_por_token":   Decimal("0.00000375"),    # $3.75 / 1M tokens saída (inclui thinking)
         "moeda": "USD",
-        "fonte": "https://ai.google.dev/gemini-api/docs/pricing (nov/2026) — VERIFICAR",
+        "fonte": "https://ai.google.dev/gemini-api/docs/pricing (nov/2026)",
     },
 }
 
@@ -53,6 +46,44 @@ EXECUTOR_TIMEOUT_SEGUNDOS: int = 30
 
 # Número máximo de iterações da estratégia agentic.
 AGENTIC_MAX_ITERATIONS: int = 3
+
+# ---------------------------------------------------------------------------
+# Controles de consumo
+# ---------------------------------------------------------------------------
+
+# Máximo de tokens de saída por chamada à LLM.
+# Reduzir este valor diminui custo e latência; aumentar pode melhorar testes complexos.
+MAX_OUTPUT_TOKENS: int = 16_000
+
+# Limite de custo (USD) por lote de execuções antes de pedir confirmação.
+CUSTO_LIMITE_LOTE_USD: Decimal = Decimal("5.00")
+
+# Número máximo de tentativas automáticas em caso de erro de API.
+# Anthropic usa este valor diretamente; Gemini usa tenacity internamente
+# (503/UNAVAILABLE → retenta até 3× por padrão; controle manual via esta constante).
+API_MAX_RETRIES: int = 1
+
+
+def estimar_custo_lote(
+    n_execucoes: int,
+    tokens_entrada_por_chamada: int,
+    tokens_saida_por_chamada: int,
+    model: str,
+    n_iteracoes: float = 1.0,
+) -> Decimal:
+    """Estima o custo total de um lote de execuções antes de iniciá-lo.
+
+    n_iteracoes é a média esperada de iterações (use 1 para single-shot,
+    1.5–3 para agentic com base em experimentos anteriores).
+    """
+    if model not in PRECOS:
+        raise ValueError(f"Modelo {model!r} não tem preço configurado.")
+    p = PRECOS[model]
+    custo_por_exec = (
+        Decimal(tokens_entrada_por_chamada) * p["entrada_por_token"] * Decimal(str(n_iteracoes))
+        + Decimal(tokens_saida_por_chamada) * p["saida_por_token"] * Decimal(str(n_iteracoes))
+    )
+    return custo_por_exec * n_execucoes
 
 
 def obter_chave_api(provedor: str) -> str:

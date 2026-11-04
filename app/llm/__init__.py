@@ -9,8 +9,10 @@ As chaves de API nunca são logadas, persistidas ou incluídas em exceções.
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
+from app.config import API_MAX_RETRIES, MAX_OUTPUT_TOKENS
 from app.context.document_loader import carregar_contexto_javal
 
 
@@ -95,9 +97,27 @@ class AnthropicClient:
             raise ImportError(
                 "Pacote 'anthropic' não instalado. Execute: pip install anthropic"
             ) from exc
-        self._client = _anthropic.Anthropic(api_key=api_key)
+        # max_retries=API_MAX_RETRIES evita retentativas automáticas descontroladas.
+        self._client = _anthropic.Anthropic(api_key=api_key, max_retries=API_MAX_RETRIES)
         self._model = model
         self._effort = effort
+
+    def ping(self) -> dict[str, Any]:
+        """Verifica conectividade sem carregar documentação do JAVAL.
+
+        Usa max_tokens=5 para minimizar custo. Retorna
+        {"ok": bool, "latency_ms": int, "error": str | None}.
+        """
+        t0 = time.monotonic()
+        try:
+            self._client.messages.create(
+                model=self._model,
+                max_tokens=5,
+                messages=[{"role": "user", "content": "OK"}],
+            )
+            return {"ok": True, "latency_ms": int((time.monotonic() - t0) * 1000), "error": None}
+        except Exception as exc:
+            return {"ok": False, "latency_ms": None, "error": type(exc).__name__}
 
     def generate(
         self,
@@ -109,7 +129,7 @@ class AnthropicClient:
         try:
             mensagem = self._client.messages.create(
                 model=self._model,
-                max_tokens=16000,
+                max_tokens=MAX_OUTPUT_TOKENS,
                 output_config={"effort": self._effort},
                 messages=[{"role": "user", "content": prompt}],
             )
@@ -141,26 +161,63 @@ class AnthropicClient:
 
 
 class GeminiClient:
-    """Adaptador para a API do Google Gemini.
+    """Adaptador para a API do Google Gemini via SDK google-genai.
 
-    ATENÇÃO: o modelo "Gemini 3.8 Flash" aprovado pelo orientador não corresponde
-    a nenhum ID oficial conhecido. Confirme o ID correto antes das execuções oficiais.
-    O parâmetro `effort` é registrado nos metadados, mas a API Gemini não possui
-    um parâmetro equivalente direto; o comportamento padrão do modelo é utilizado.
+    Usa thinking_level para controlar o raciocínio do gemini-3.8-flash.
+    effort e thinking_level compartilham a mesma escala (low/medium/high).
+
+    Tokens de raciocínio (thoughts_token_count) são somados aos tokens de saída
+    pois a Google os fatura como saída. Os dois campos são separados no
+    usage_metadata — não há dupla contagem.
     """
 
     def __init__(self, api_key: str, model: str, effort: str = "medium") -> None:
         try:
-            import google.generativeai as genai
+            from google import genai as _genai
+            from google.genai import types as _types
         except ImportError as exc:
             raise ImportError(
-                "Pacote 'google-generativeai' não instalado. "
-                "Execute: pip install google-generativeai"
+                "Pacote 'google-genai' não instalado. "
+                "Execute: pip install google-genai"
             ) from exc
-        genai.configure(api_key=api_key)
-        self._modelo = genai.GenerativeModel(model)
+        # HttpRetryOptions.attempts controla quantas tentativas o SDK faz em 503/429/50x.
+        # API_MAX_RETRIES=1 significa 1 tentativa total (sem retentativas automáticas).
+        # http_status_codes=[503] limita retries apenas ao erro de alta demanda do Gemini.
+        self._client = _genai.Client(
+            api_key=api_key,
+            http_options=_types.HttpOptions(
+                timeout=120,
+                retry_options=_types.HttpRetryOptions(
+                    attempts=API_MAX_RETRIES,
+                    http_status_codes=[503],
+                ),
+            ),
+        )
+        self._types = _types
         self._model_name = model
         self._effort = effort
+        self._thinking_level = effort
+
+    def ping(self) -> dict[str, Any]:
+        """Verifica conectividade sem carregar documentação do JAVAL.
+
+        Usa max_output_tokens=5 para minimizar custo. Retorna
+        {"ok": bool, "latency_ms": int, "error": str | None}.
+        """
+        t0 = time.monotonic()
+        try:
+            config = self._types.GenerateContentConfig(
+                thinking_config=self._types.ThinkingConfig(thinking_level=self._thinking_level),
+                max_output_tokens=5,
+            )
+            self._client.models.generate_content(
+                model=self._model_name,
+                contents="OK",
+                config=config,
+            )
+            return {"ok": True, "latency_ms": int((time.monotonic() - t0) * 1000), "error": None}
+        except Exception as exc:
+            return {"ok": False, "latency_ms": None, "error": type(exc).__name__}
 
     def generate(
         self,
@@ -169,19 +226,31 @@ class GeminiClient:
         execution_feedback: dict | None = None,
     ) -> dict[str, Any]:
         prompt = _montar_prompt(task, previous_tests, execution_feedback)
+        config = self._types.GenerateContentConfig(
+            thinking_config=self._types.ThinkingConfig(thinking_level=self._thinking_level),
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+        )
         try:
-            resposta = self._modelo.generate_content(prompt)
+            resposta = self._client.models.generate_content(
+                model=self._model_name,
+                contents=prompt,
+                config=config,
+            )
         except Exception as exc:
             raise RuntimeError(
                 f"Erro na chamada à API do Gemini (modelo={self._model_name}): {type(exc).__name__}"
             ) from exc
 
-        texto = resposta.text if hasattr(resposta, "text") else ""
+        # .text filtra automaticamente blocos de raciocínio no google-genai SDK.
+        texto = (resposta.text if hasattr(resposta, "text") else None) or ""
         uso = getattr(resposta, "usage_metadata", None)
+        # Campos separados: candidates = saída visível, thoughts = raciocínio.
+        tokens_saida = int(getattr(uso, "candidates_token_count", 0) or 0)
+        tokens_raciocinio = int(getattr(uso, "thoughts_token_count", 0) or 0)
         return {
             "generated_tests": _remover_markdown(texto),
             "input_tokens": int(getattr(uso, "prompt_token_count", 0) or 0),
-            "output_tokens": int(getattr(uso, "candidates_token_count", 0) or 0),
+            "output_tokens": tokens_saida + tokens_raciocinio,
         }
 
 
