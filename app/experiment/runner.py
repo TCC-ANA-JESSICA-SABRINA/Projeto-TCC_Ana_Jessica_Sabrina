@@ -35,8 +35,8 @@ from app.evaluation.metrics import (
     somar_tokens_entrada,
     somar_tokens_saida,
 )
-from app.evaluation.results import salvar_resultado_json
-from app.executor.test_executor import Executor as TestExecutor
+from app.evaluation.results import salvar_resultado_json, salvar_execucao_organizada
+from app.executor.executor import Executor as TestExecutor
 from app.strategies.agentic import AgenticStrategy
 from app.strategies.single_shot import SingleShotStrategy
 
@@ -241,9 +241,13 @@ def executar_experimento(
         "total_tokens": total,
         "estimated_cost": str(custo),
         "generated_tests": saida.get("generated_tests"),
+        "status": "SUCCESS",
+        "error_message": None,
+        "repetition": repetition,
     }
 
     salvar_resultado_json(resultado, diretorio_resultados)
+    salvar_execucao_organizada(resultado, task, diretorio_resultados)
 
     stop_reason = saida.get("stop_reason", "single_call")
     if budget_excedido:
@@ -282,5 +286,6 @@ def executar_experimento(
         "num_iterations": metadados["num_iterations"],
         "stop_reason": stop_reason,
         "execution_result": execution_result,
+        "complexity": complexity or task.get("complexity"),
     })
     return resultado

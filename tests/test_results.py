@@ -20,6 +20,7 @@ class TestResultados(unittest.TestCase):
             "exp-1", "tarefa-1", "modelo-ficticio", "agentic", 1.5,
             100, 20, 120, Decimal("0.000000000000000012300"),
             'def teste():\n    assert "ação, teste" == "ação, teste"',
+            "SUCCESS", None, 1,
         )))
 
     def ler_json(self, caminho):
@@ -34,7 +35,7 @@ class TestResultados(unittest.TestCase):
             for campo, valor in registro.items():
                 if valor == "":
                     registro[campo] = None
-                elif campo in ("input_tokens", "output_tokens", "total_tokens"):
+                elif campo in ("input_tokens", "output_tokens", "total_tokens", "repetition"):
                     registro[campo] = int(valor)
                 elif campo == "duration_seconds":
                     registro[campo] = float(valor)
