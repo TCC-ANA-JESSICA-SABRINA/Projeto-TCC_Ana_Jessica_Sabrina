@@ -54,6 +54,11 @@ if df_original.empty:
 # ---------------------------------------------------------------------------
 st.sidebar.header("Filtros")
 
+# Filtro de pilotos — por padrão exibe apenas execuções oficiais
+incluir_pilotos = st.sidebar.checkbox("Incluir execuções piloto", value=False)
+if not incluir_pilotos and "piloto" in df_original.columns:
+    df_original = df_original[~df_original["piloto"].eq(True)]
+
 modelos_disponiveis = sorted(df_original["modelo"].dropna().unique().tolist()) if "modelo" in df_original.columns else []
 estrategias_disponiveis = sorted(df_original["estrategia"].dropna().unique().tolist()) if "estrategia" in df_original.columns else []
 complexidades_disponiveis = sorted(df_original["complexidade"].dropna().unique().tolist()) if "complexidade" in df_original.columns else []
@@ -93,7 +98,8 @@ st.subheader("Resumo")
 col1, col2, col3, col4, col5 = st.columns(5)
 
 n_total = len(df)
-n_ok = df["status"].eq("concluido").sum() if "status" in df.columns else 0
+# STATUS "SUCCESS" = experimento concluído com geração e execução dos testes
+n_ok = df["status"].isin(["SUCCESS", "concluido"]).sum() if "status" in df.columns else 0
 taxa_media = df["taxa_sucesso"].mean() if "taxa_sucesso" in df.columns else None
 custo_total = df["custo_usd"].sum() if "custo_usd" in df.columns else None
 tempo_medio = df["tempo_execucao_s"].mean() if "tempo_execucao_s" in df.columns else None
@@ -209,7 +215,9 @@ with tab4:
     st.subheader("Resultados Detalhados")
     colunas_tabela = [
         "experimento_id", "modelo", "estrategia", "tarefa_id", "repeticao",
-        "complexidade", "status", "taxa_sucesso", "testes_passaram", "testes_total",
+        "complexidade", "status",
+        "testes_passaram", "testes_falharam", "testes_total", "taxa_sucesso",
+        "duracao_pytest_s",
         "custo_usd", "tokens_entrada", "tokens_saida", "tokens_total",
         "tempo_execucao_s", "iteracoes", "stop_reason", "piloto",
     ]
