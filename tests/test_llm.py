@@ -191,6 +191,40 @@ def test_criar_cliente_provedor_invalido():
 
 
 # ---------------------------------------------------------------------------
+# GeminiClient — simulação de timeout e 429
+# ---------------------------------------------------------------------------
+
+class TestGeminiClientErros:
+    def _make_client(self):
+        from app.llm import GeminiClient
+        client = GeminiClient.__new__(GeminiClient)
+        client._model_name = "gemini-3.8-flash"
+        client._thinking_level = "medium"
+        client._client = MagicMock()
+        client._types = MagicMock()
+        return client
+
+    def test_read_timeout_vira_runtimeerror_com_nome_do_tipo(self):
+        client = self._make_client()
+
+        class ReadTimeout(Exception):
+            pass
+
+        client._client.models.generate_content.side_effect = ReadTimeout("timed out")
+        with pytest.raises(RuntimeError) as exc_info:
+            client.generate({"id": "T", "title": "t", "description": "d"})
+        assert "ReadTimeout" in str(exc_info.value)
+        assert "Gemini" in str(exc_info.value)
+
+    def test_client_error_429_vira_runtimeerror(self):
+        client = self._make_client()
+        exc_429 = Exception("429 Too Many Requests")
+        client._client.models.generate_content.side_effect = exc_429
+        with pytest.raises(RuntimeError, match="Gemini"):
+            client.generate({"id": "T", "title": "t", "description": "d"})
+
+
+# ---------------------------------------------------------------------------
 # _remover_markdown
 # ---------------------------------------------------------------------------
 
@@ -438,3 +472,82 @@ class TestEstimarCustoLote:
         custo_1 = estimar_custo_lote(1, 10_000, 5_000, "claude-sonnet-5-5", n_iteracoes=1.0)
         custo_3 = estimar_custo_lote(1, 10_000, 5_000, "claude-sonnet-5-5", n_iteracoes=3.0)
         assert custo_3 == custo_1 * 3
+
+
+# ---------------------------------------------------------------------------
+# GeminiClient — comportamento de retry (1 chamada por autorização)
+# ---------------------------------------------------------------------------
+
+class TestGeminiClientRetry:
+    """Verifica que o GeminiClient realiza exatamente 1 chamada HTTP por generate().
+
+    O SDK google-genai usa tenacity internamente, que aparece no traceback mesmo
+    sem retentativas. Com HttpRetryOptions(attempts=1, http_status_codes=[999]),
+    o stop_after_attempt(1) garante 1 única tentativa independente do erro.
+    """
+
+    def _make_client_com_sdk_falso(self):
+        """Cria GeminiClient sem inicializar o SDK real."""
+        from app.llm import GeminiClient
+        client = GeminiClient.__new__(GeminiClient)
+        client._model_name = "gemini-3.8-flash"
+        client._thinking_level = "medium"
+        client._types = MagicMock()
+        return client
+
+    def test_503_levanta_runtime_error_sem_retry(self):
+        """503 do SDK deve levantar RuntimeError sem retentativa."""
+        from google.genai.errors import ServerError
+
+        client = self._make_client_com_sdk_falso()
+        mock_sdk = MagicMock()
+
+        # Simula 503 ServerError do SDK
+        erro_503 = ServerError(503, {"error": {"code": 503, "message": "UNAVAILABLE", "status": "UNAVAILABLE"}}, MagicMock())
+        mock_sdk.models.generate_content.side_effect = erro_503
+        client._client = mock_sdk
+
+        with pytest.raises(RuntimeError, match="ServerError"):
+            client.generate(TAREFA)
+
+        # Uma única chamada — sem retry
+        assert mock_sdk.models.generate_content.call_count == 1
+
+    def test_429_levanta_runtime_error_sem_retry(self):
+        """429 do SDK deve levantar RuntimeError sem retentativa."""
+        from google.genai.errors import ClientError
+
+        client = self._make_client_com_sdk_falso()
+        mock_sdk = MagicMock()
+
+        erro_429 = ClientError(429, {"error": {"code": 429, "message": "RESOURCE_EXHAUSTED", "status": "RESOURCE_EXHAUSTED"}}, MagicMock())
+        mock_sdk.models.generate_content.side_effect = erro_429
+        client._client = mock_sdk
+
+        with pytest.raises(RuntimeError, match="ClientError"):
+            client.generate(TAREFA)
+
+        assert mock_sdk.models.generate_content.call_count == 1
+
+    def test_timeout_levanta_runtime_error_sem_retry(self):
+        """ReadTimeout deve levantar RuntimeError sem retentativa."""
+        import httpx
+
+        client = self._make_client_com_sdk_falso()
+        mock_sdk = MagicMock()
+
+        mock_sdk.models.generate_content.side_effect = httpx.ReadTimeout("timeout")
+        client._client = mock_sdk
+
+        with pytest.raises(RuntimeError, match="ReadTimeout"):
+            client.generate(TAREFA)
+
+        assert mock_sdk.models.generate_content.call_count == 1
+
+    def test_config_cliente_usa_attempts_1(self):
+        """GeminiClient.__init__ deve configurar attempts=1 no HttpRetryOptions."""
+        from app.llm import GeminiClient
+        import inspect
+        src = inspect.getsource(GeminiClient.__init__)
+        assert "attempts=1" in src
+        assert "http_status_codes=[999]" in src

@@ -44,6 +44,14 @@ PRECOS: dict[str, dict] = {
 # Timeout para execução de testes gerados (segundos).
 EXECUTOR_TIMEOUT_SEGUNDOS: int = 30
 
+# ---------------------------------------------------------------------------
+# Timeout da API Gemini
+# ---------------------------------------------------------------------------
+
+# ATENÇÃO: HttpOptions.timeout do SDK google-genai é em MILISSEGUNDOS.
+# 300 segundos = 300_000 ms — valor mínimo recomendado para prompts com ~55k tokens.
+GEMINI_TIMEOUT_MS: int = 300_000
+
 # Número máximo de iterações da estratégia agentic.
 AGENTIC_MAX_ITERATIONS: int = 3
 
@@ -65,6 +73,23 @@ CUSTO_LIMITE_LOTE_USD: Decimal = Decimal("5.00")
 # Anthropic usa este valor diretamente; Gemini usa tenacity internamente
 # (503/UNAVAILABLE → retenta até 3× por padrão; controle manual via esta constante).
 API_MAX_RETRIES: int = 1
+
+# ---------------------------------------------------------------------------
+# Rate limits Gemini (configuráveis — NÃO assumir como limites reais da conta)
+# ---------------------------------------------------------------------------
+# Estes valores são DESCONHECIDOS até verificação na conta Google AI Studio.
+# Defina-os antes de iniciar o lote oficial conforme os limites reais da sua conta.
+# None = sem controle preventivo (a aplicação reagirá ao 429 da API, não prevenirá).
+#
+# Referência para contas pagas: https://ai.google.dev/gemini-api/docs/rate-limits
+# Conta Free Tier (padrão): RPM=15, TPM=1_000_000, RPD=1_500 — confirme antes de usar.
+GEMINI_LIMITE_RPM: int | None = None   # requisições por minuto (None = não controlar)
+GEMINI_LIMITE_TPM: int | None = None   # tokens por minuto (None = não controlar)
+GEMINI_LIMITE_RPD: int | None = None   # requisições por dia (None = não controlar)
+
+# Pausa mínima entre chamadas ao Gemini (segundos). 0 = sem pausa forçada.
+# Útil para evitar rajadas que acionem rate limiting mesmo abaixo do RPM.
+GEMINI_PAUSA_ENTRE_CHAMADAS_S: float = 0.0
 
 
 def estimar_custo_lote(

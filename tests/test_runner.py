@@ -17,6 +17,7 @@ from app.experiment.runner import (
 TAREFA = {"id": "TASK-001", "title": "Teste", "description": "Desc"}
 
 MODEL_TESTE = "claude-sonnet-5-5"
+MODEL_GEMINI = "gemini-3.8-flash"
 
 
 class FakeClient:
@@ -294,6 +295,125 @@ class TestBudgetExceedido:
         assert exc_info.value.gasto > Decimal("0")
 
 
+class TestClienteComOrcamentoIntegrado:
+    """Testes de integração: orçamento global e rate limiter por iteração."""
+
+    def test_orcamento_global_bloqueia_iteracao_agentic(self):
+        """Orçamento global deve bloquear iteração agentic antes de exceder o teto."""
+        from app.experiment.budget import ControladorOrcamentoGlobal, OrcamentoGlobalExcedido
+        from decimal import Decimal
+        from tempfile import TemporaryDirectory
+
+        inner = FakeClient(input_tokens=5000, output_tokens=5000)
+
+        with TemporaryDirectory() as tmp:
+            import os
+            arquivo = os.path.join(tmp, "orcamento.json")
+            orcamento = ControladorOrcamentoGlobal(
+                limite_usd=Decimal("0.0001"),
+                arquivo_estado=arquivo,
+            )
+            proxy = _ClienteComOrcamento(
+                inner, MODEL_TESTE, Decimal("10"),
+                orcamento_global=orcamento,
+            )
+            # 1ª chamada: gasto_pendente=0, orçamento=0 >= limite=0.0001 → não bloqueia
+            proxy.generate(TAREFA)
+            # 2ª chamada: gasto_pendente > 0, 0 + gasto >= 0.0001 → deve bloquear
+            with pytest.raises(OrcamentoGlobalExcedido):
+                proxy.generate(TAREFA)
+
+    def test_rate_limiter_chamado_por_iteracao(self):
+        """rate_limiter.antes_da_chamada() deve ser chamado a cada generate()."""
+        from unittest.mock import MagicMock
+        from decimal import Decimal
+
+        inner = FakeClient(input_tokens=100, output_tokens=30)
+        mock_rl = MagicMock()
+
+        proxy = _ClienteComOrcamento(
+            inner, MODEL_TESTE, Decimal("10"),
+            rate_limiter=mock_rl,
+        )
+
+        proxy.generate(TAREFA)
+        proxy.generate(TAREFA)
+        proxy.generate(TAREFA)
+
+        assert mock_rl.antes_da_chamada.call_count == 3
+        assert mock_rl.apos_chamada_ok.call_count == 3
+
+    def test_rate_limiter_429_levanta_sem_nova_chamada(self):
+        """429 deve acionar rate_limiter.apos_erro_429() e não retry."""
+        from unittest.mock import MagicMock
+        from decimal import Decimal
+
+        class ClienteCom429:
+            def generate(self, task, **kwargs):
+                raise RuntimeError("ClientError 429 rate limit exceeded")
+
+        mock_rl = MagicMock()
+
+        proxy = _ClienteComOrcamento(
+            ClienteCom429(), MODEL_GEMINI, Decimal("10"),
+            rate_limiter=mock_rl,
+        )
+
+        with pytest.raises(RuntimeError, match="429"):
+            proxy.generate(TAREFA)
+
+        mock_rl.apos_erro_429.assert_called_once()
+        mock_rl.apos_chamada_ok.assert_not_called()
+
+    def test_rate_limiter_timeout_notificado(self):
+        """Timeout deve acionar rate_limiter.apos_erro_timeout() sem bloquear retries."""
+        from unittest.mock import MagicMock
+        from decimal import Decimal
+
+        class ClienteComTimeout:
+            def generate(self, task, **kwargs):
+                raise RuntimeError("Erro na chamada à API do Gemini: ReadTimeout")
+
+        mock_rl = MagicMock()
+
+        proxy = _ClienteComOrcamento(
+            ClienteComTimeout(), MODEL_GEMINI, Decimal("10"),
+            rate_limiter=mock_rl,
+        )
+
+        with pytest.raises(RuntimeError, match="ReadTimeout"):
+            proxy.generate(TAREFA)
+
+        mock_rl.apos_erro_timeout.assert_called_once()
+        mock_rl.apos_chamada_ok.assert_not_called()
+
+    def test_executar_experimento_passa_rate_limiter_e_orcamento(self):
+        """executar_experimento() deve propagar rate_limiter e orcamento_global."""
+        from unittest.mock import MagicMock
+        from decimal import Decimal
+        from tempfile import TemporaryDirectory
+
+        inner = FakeClient(input_tokens=100, output_tokens=30)
+        mock_rl = MagicMock()
+        mock_orc = MagicMock()
+
+        with TemporaryDirectory() as tmp:
+            executar_experimento(
+                task=TAREFA,
+                client=inner,
+                model=MODEL_TESTE,
+                strategy_name="single-shot",
+                diretorio_resultados=tmp,
+                execute_tests=lambda _: {"success": True},
+                rate_limiter=mock_rl,
+                orcamento_global=mock_orc,
+            )
+
+        mock_rl.antes_da_chamada.assert_called_once()
+        mock_rl.apos_chamada_ok.assert_called_once()
+        mock_orc.verificar_com_pendente.assert_called_once()
+
+
 class TestClienteComOrcamento:
     def test_primeira_chamada_sempre_permitida(self):
         inner = FakeClient(input_tokens=1000, output_tokens=1000)
@@ -316,3 +436,155 @@ class TestClienteComOrcamento:
         # gasto_acumulado = 0 >= limite = 0 → bloqueia
         with pytest.raises(BudgetExceedido):
             proxy.generate(TAREFA)
+
+
+# ---------------------------------------------------------------------------
+# Timeout e 429 no runner (simula RuntimeError com tipo no nome)
+# ---------------------------------------------------------------------------
+
+class TestRunnerErrosLLM:
+    def test_timeout_propagado_como_runtime_error(self):
+        """ReadTimeout do Gemini vira RuntimeError com 'Timeout' no msg."""
+        class ClienteComTimeout:
+            def generate(self, task, **kwargs):
+                raise RuntimeError("Erro na chamada à API do Gemini (modelo=gemini-3.8-flash): ReadTimeout")
+
+        with TemporaryDirectory() as tmp:
+            with pytest.raises(RuntimeError, match="ReadTimeout"):
+                executar_experimento(
+                    TAREFA, ClienteComTimeout(), MODEL_GEMINI,
+                    "single-shot", diretorio_resultados=tmp,
+                    execute_tests=lambda _: {"success": True},
+                )
+
+    def test_erro_429_propagado(self):
+        """429 do Gemini vira RuntimeError que chega ao chamador."""
+        class ClienteCom429:
+            def generate(self, task, **kwargs):
+                raise RuntimeError("Erro na chamada à API do Gemini: ClientError 429")
+
+        with TemporaryDirectory() as tmp:
+            with pytest.raises(RuntimeError, match="429"):
+                executar_experimento(
+                    TAREFA, ClienteCom429(), MODEL_GEMINI,
+                    "single-shot", diretorio_resultados=tmp,
+                    execute_tests=lambda _: {"success": True},
+                )
+
+
+# ---------------------------------------------------------------------------
+# execution_result completo no agentic (wrapper rastreador)
+# ---------------------------------------------------------------------------
+
+class TestAgenticExecutionResult:
+    """Verifica que execution_result contém o dict completo da última execução."""
+
+    def _rodar_agentic(self, execute_tests):
+        client = FakeClient(input_tokens=100, output_tokens=30)
+        with TemporaryDirectory() as tmp:
+            resultado = executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="agentic",
+                diretorio_resultados=tmp,
+                execute_tests=execute_tests,
+            )
+        return resultado
+
+    def test_agentic_passa_na_primeira_iteracao_execution_result_completo(self):
+        """Agentic com sucesso imediato: execution_result preserva o dict completo."""
+        resultado = self._rodar_agentic(
+            lambda _: {"success": True, "output": "1 passed in 0.5s", "error": None}
+        )
+        assert resultado["execution_result"]["success"] is True
+        assert resultado["execution_result"]["output"] == "1 passed in 0.5s"
+        assert resultado["execution_result"]["error"] is None
+        assert resultado["num_iterations"] == 1
+        assert resultado["stop_reason"] == "tests_passed"
+
+    def test_agentic_falha_corrige_passa_segunda_iteracao(self):
+        """Agentic falha na 1ª, corrige, passa na 2ª: execution_result é da última iteração."""
+        chamadas: list[dict] = [
+            {"success": False, "output": "1 failed in 0.3s", "error": "AssertionError: status 404"},
+            {"success": True, "output": "1 passed in 0.4s", "error": None},
+        ]
+        resultado = self._rodar_agentic(lambda _: chamadas.pop(0))
+
+        exec_res = resultado["execution_result"]
+        # execution_result deve refletir a última execução (bem-sucedida)
+        assert exec_res["success"] is True
+        assert exec_res["output"] == "1 passed in 0.4s"
+        assert exec_res["error"] is None
+        assert resultado["num_iterations"] == 2
+        assert resultado["stop_reason"] == "tests_passed"
+
+    def test_agentic_todas_iteracoes_falham_execution_result_da_ultima(self):
+        """Quando todas as iterações falham, execution_result é da última iteração."""
+        iteracao = [0]
+
+        def execute_falha(code: str) -> dict:
+            iteracao[0] += 1
+            return {
+                "success": False,
+                "output": f"1 failed iter={iteracao[0]}",
+                "error": f"falha iter={iteracao[0]}",
+            }
+
+        resultado = self._rodar_agentic(execute_falha)
+
+        exec_res = resultado["execution_result"]
+        assert exec_res["success"] is False
+        # Deve ser a última iteração (3 = AGENTIC_MAX_ITERATIONS)
+        assert "iter=3" in exec_res["output"]
+        assert resultado["stop_reason"] == "max_iterations_reached"
+
+    def test_agentic_execution_result_persiste_no_meta_json(self):
+        """execution_result completo deve ser persistido no meta_*.json."""
+        import json
+        client = FakeClient(input_tokens=100, output_tokens=30)
+        with TemporaryDirectory() as tmp:
+            executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="agentic",
+                diretorio_resultados=tmp,
+                execute_tests=lambda _: {
+                    "success": True,
+                    "output": "38 passed in 1.2s",
+                    "error": None,
+                },
+            )
+            meta_files = list(Path(tmp).glob("meta_*.json"))
+            assert len(meta_files) == 1
+            meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
+
+        assert meta["execution_result"]["success"] is True
+        assert meta["execution_result"]["output"] == "38 passed in 1.2s"
+
+    def test_agentic_calls_detail_preserva_historico_de_iteracoes(self):
+        """calls_detail no meta_*.json deve ter uma entrada por iteração LLM."""
+        import json
+        client = FakeClient(input_tokens=100, output_tokens=30)
+        chamadas: list[dict] = [
+            {"success": False, "output": "1 failed", "error": "err"},
+            {"success": True, "output": "1 passed", "error": None},
+        ]
+        with TemporaryDirectory() as tmp:
+            executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="agentic",
+                diretorio_resultados=tmp,
+                execute_tests=lambda _: chamadas.pop(0),
+            )
+            meta_files = list(Path(tmp).glob("meta_*.json"))
+            meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
+
+        # 2 iterações → 2 entradas em calls_detail
+        assert len(meta["calls_detail"]) == 2
+        # Histórico completo: primeira iteração ainda presente
+        assert meta["calls_detail"][0]["input_tokens"] == 100
+        assert meta["calls_detail"][1]["input_tokens"] == 100
