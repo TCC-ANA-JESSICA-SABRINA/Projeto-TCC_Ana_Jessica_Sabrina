@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
-from app.llm import _montar_prompt, criar_cliente
+from app.llm import _montar_prompt, _remover_markdown, criar_cliente
 
 
 TAREFA = {
@@ -47,6 +47,7 @@ class TestAnthropicClient:
     def _make_client(self, texto="def test_x(): pass", in_tok=120, out_tok=40):
         """Cria AnthropicClient com SDK completamente falso via patch de importação."""
         conteudo = MagicMock()
+        conteudo.type = "text"
         conteudo.text = texto
         mensagem = MagicMock()
         mensagem.content = [conteudo]
@@ -60,6 +61,7 @@ class TestAnthropicClient:
             from app.llm import AnthropicClient
             client = AnthropicClient.__new__(AnthropicClient)
             client._model = "modelo-ficticio"
+            client._effort = "medium"
             client._client = sdk.Anthropic.return_value
         return client
 
@@ -170,3 +172,126 @@ class TestGeminiClient:
 def test_criar_cliente_provedor_invalido():
     with pytest.raises(ValueError, match="desconhecido"):
         criar_cliente("openai", "k", "m")
+
+
+# ---------------------------------------------------------------------------
+# _remover_markdown
+# ---------------------------------------------------------------------------
+
+class TestRemoverMarkdown:
+    def test_remove_bloco_python(self):
+        texto = "```python\ndef test_x(): pass\n```"
+        assert _remover_markdown(texto) == "def test_x(): pass"
+
+    def test_remove_bloco_sem_linguagem(self):
+        texto = "```\ndef test_x(): pass\n```"
+        assert _remover_markdown(texto) == "def test_x(): pass"
+
+    def test_nao_altera_codigo_sem_markdown(self):
+        texto = "def test_x(): pass"
+        assert _remover_markdown(texto) == "def test_x(): pass"
+
+    def test_string_vazia(self):
+        assert _remover_markdown("") == ""
+
+    def test_nao_altera_conteudo_interno(self):
+        inner = "def test_x():\n    assert 1 == 1\n    # comentário"
+        assert _remover_markdown(f"```python\n{inner}\n```") == inner
+
+
+# ---------------------------------------------------------------------------
+# AnthropicClient — esforço medium e blocos thinking
+# ---------------------------------------------------------------------------
+
+class TestAnthropicClientEsforco:
+    def _make_client_com_thinking(self, texto_codigo="def test_x(): pass"):
+        """Cria client com resposta simulando bloco thinking + bloco text."""
+        bloco_thinking = MagicMock()
+        bloco_thinking.type = "thinking"
+        bloco_thinking.thinking = "Vou analisar os requisitos..."
+
+        bloco_text = MagicMock()
+        bloco_text.type = "text"
+        bloco_text.text = texto_codigo
+
+        mensagem = MagicMock()
+        mensagem.content = [bloco_thinking, bloco_text]
+        mensagem.usage.input_tokens = 100
+        mensagem.usage.output_tokens = 500
+
+        sdk = MagicMock()
+        sdk.Anthropic.return_value.messages.create.return_value = mensagem
+
+        with patch.dict("sys.modules", {"anthropic": sdk}):
+            from app.llm import AnthropicClient
+            client = AnthropicClient.__new__(AnthropicClient)
+            client._model = "claude-sonnet-5-5"
+            client._effort = "medium"
+            client._client = sdk.Anthropic.return_value
+        return client
+
+    def test_extrai_texto_ignorando_thinking(self):
+        client = self._make_client_com_thinking("def test_ok(): pass")
+        resultado = client.generate(TAREFA)
+        assert resultado["generated_tests"] == "def test_ok(): pass"
+
+    def test_remove_markdown_do_texto(self):
+        client = self._make_client_com_thinking("```python\ndef test_ok(): pass\n```")
+        resultado = client.generate(TAREFA)
+        assert resultado["generated_tests"] == "def test_ok(): pass"
+
+    def test_repassa_output_config_effort(self):
+        chamadas = []
+
+        def capturar(**kwargs):
+            chamadas.append(kwargs)
+            msg = MagicMock()
+            bloco = MagicMock()
+            bloco.type = "text"
+            bloco.text = "def test_x(): pass"
+            msg.content = [bloco]
+            msg.usage.input_tokens = 50
+            msg.usage.output_tokens = 20
+            return msg
+
+        client = self._make_client_com_thinking()
+        client._client.messages.create.side_effect = capturar
+        client.generate(TAREFA)
+
+        assert chamadas[0]["output_config"] == {"effort": "medium"}
+
+
+# ---------------------------------------------------------------------------
+# GeminiClient — remoção de markdown
+# ---------------------------------------------------------------------------
+
+class TestGeminiClientMarkdown:
+    def _make_client_com_texto(self, texto):
+        uso = MagicMock()
+        uso.prompt_token_count = 80
+        uso.candidates_token_count = 25
+        resposta = MagicMock()
+        resposta.text = texto
+        resposta.usage_metadata = uso
+
+        genai = MagicMock()
+        genai.GenerativeModel.return_value.generate_content.return_value = resposta
+
+        google_mod = MagicMock()
+        google_mod.generativeai = genai
+
+        with patch.dict("sys.modules", {
+            "google": google_mod,
+            "google.generativeai": genai,
+        }):
+            from app.llm import GeminiClient
+            client = GeminiClient.__new__(GeminiClient)
+            client._model_name = "gemini-2.0-flash"
+            client._effort = "medium"
+            client._modelo = genai.GenerativeModel.return_value
+        return client
+
+    def test_remove_markdown_gemini(self):
+        client = self._make_client_com_texto("```python\ndef test_g(): pass\n```")
+        resultado = client.generate(TAREFA)
+        assert resultado["generated_tests"] == "def test_g(): pass"

@@ -1,9 +1,14 @@
 """Configuração centralizada: IDs de modelos, preços e parâmetros do experimento.
 
 ATENÇÃO — preços: os valores abaixo são referências documentadas publicamente
-em outubro de 2025. Confirme os preços vigentes antes de interpretar resultados
+em novembro de 2026. Confirme os preços vigentes antes de interpretar resultados
 de custo como definitivos. Não altere esta constante para contornar falhas de
 autenticação; use as variáveis de ambiente corretas.
+
+ATENÇÃO — modelo Gemini: o modelo "Gemini 3.8 Flash" aprovado pelo orientador
+não corresponde a nenhum ID oficial conhecido na API do Google até novembro de 2026.
+O ID "gemini-2.0-flash" é o modelo Flash atual mais próximo. VERIFIQUE em
+https://ai.google.dev/gemini-api/docs/models ANTES das execuções oficiais.
 """
 
 import os
@@ -12,23 +17,34 @@ from decimal import Decimal
 # IDs de modelo por provedor.
 # Anthropic: https://docs.anthropic.com/en/docs/about-claude/models
 # Google:    https://ai.google.dev/gemini-api/docs/models
+#
+# ATENÇÃO: o modelo "Gemini 3.8 Flash" aprovado pelo orientador pode corresponder
+# a um ID diferente de "gemini-2.0-flash". Confirme o ID exato antes do experimento.
 MODELOS: dict[str, str] = {
-    "anthropic": "claude-haiku-4-5-20251001",
-    "gemini": "gemini-1.5-flash",
+    "anthropic": "claude-sonnet-5-5",
+    "gemini": "gemini-2.0-flash",   # VERIFICAR: orientador aprovou "Gemini 3.8 Flash"
 }
 
+# Nível de esforço configurado para o experimento (medium = aprovado pelo orientador).
+ESFORCO: str = "medium"
+
 # Preços por token individual em USD (= preço por milhão / 1_000_000).
-# Fonte: documentação dos provedores (out/2025). Moeda: USD.
+# Fonte: documentação dos provedores (nov/2026). Moeda: USD.
+# claude-sonnet-5-5: https://docs.anthropic.com/en/docs/about-claude/models
+# gemini-2.0-flash:  https://ai.google.dev/gemini-api/docs/pricing
 PRECOS: dict[str, dict] = {
-    "claude-haiku-4-5-20251001": {
-        "entrada_por_token": Decimal("0.0000008"),   # $0.80 / 1M tokens entrada
-        "saida_por_token":   Decimal("0.000004"),    # $4.00 / 1M tokens saída
+    "claude-sonnet-5-5": {
+        "entrada_por_token": Decimal("0.000002"),    # $2.00 / 1M tokens entrada
+        "saida_por_token":   Decimal("0.00001"),     # $10.00 / 1M tokens saída
         "moeda": "USD",
+        "fonte": "https://docs.anthropic.com/en/docs/about-claude/models (nov/2026)",
     },
-    "gemini-1.5-flash": {
-        "entrada_por_token": Decimal("0.00000035"),  # $0.35 / 1M tokens entrada (≤128K ctx)
-        "saida_por_token":   Decimal("0.00000105"),  # $1.05 / 1M tokens saída  (≤128K ctx)
+    # ATENÇÃO: confirme o ID exato do modelo Gemini e os preços antes do experimento.
+    "gemini-2.0-flash": {
+        "entrada_por_token": Decimal("0.0000001"),   # $0.10 / 1M tokens entrada
+        "saida_por_token":   Decimal("0.0000004"),   # $0.40 / 1M tokens saída
         "moeda": "USD",
+        "fonte": "https://ai.google.dev/gemini-api/docs/pricing (nov/2026) — VERIFICAR",
     },
 }
 

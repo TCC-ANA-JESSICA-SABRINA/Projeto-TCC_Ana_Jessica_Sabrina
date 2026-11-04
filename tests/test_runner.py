@@ -11,7 +11,7 @@ from app.experiment.runner import executar_experimento, _chamadas_para_metricas
 
 TAREFA = {"id": "TASK-001", "title": "Teste", "description": "Desc"}
 
-MODEL_TESTE = "claude-haiku-4-5-20251001"
+MODEL_TESTE = "claude-sonnet-5-5"
 
 
 class FakeClient:
@@ -117,7 +117,53 @@ class TestExecutarExperimento:
                 execute_tests=lambda _: {"success": True},
             )
             arquivos = list(Path(tmpdir).glob("*.json"))
-        assert len(arquivos) == 1
+        # Runner persiste dois arquivos: resultado (CAMPOS padrão) + metadados estendidos.
+        assert len(arquivos) == 2
+
+    def test_metadados_estendidos_contêm_campos_tcc(self):
+        client = FakeClient()
+        with TemporaryDirectory() as tmpdir:
+            resultado = executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="single-shot",
+                diretorio_resultados=tmpdir,
+                complexity="low",
+                effort="medium",
+                repetition=1,
+                execute_tests=lambda _: {"success": True},
+            )
+        assert resultado["num_calls"] == 1
+        assert resultado["num_iterations"] == 1
+        assert resultado["stop_reason"] == "single_call"
+
+    def test_agentic_registra_stop_reason_tests_passed(self):
+        resultados = [{"success": False}, {"success": True}]
+        client = FakeClient()
+        with TemporaryDirectory() as tmpdir:
+            resultado = executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="agentic",
+                diretorio_resultados=tmpdir,
+                execute_tests=lambda _: resultados.pop(0),
+            )
+        assert resultado["stop_reason"] == "tests_passed"
+
+    def test_agentic_registra_stop_reason_max_iterations(self):
+        client = FakeClient()
+        with TemporaryDirectory() as tmpdir:
+            resultado = executar_experimento(
+                task=TAREFA,
+                client=client,
+                model=MODEL_TESTE,
+                strategy_name="agentic",
+                diretorio_resultados=tmpdir,
+                execute_tests=lambda _: {"success": False},
+            )
+        assert resultado["stop_reason"] == "max_iterations_reached"
 
     def test_estrategia_invalida(self):
         client = FakeClient()

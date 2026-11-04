@@ -8,6 +8,7 @@ As chaves de API nunca são logadas, persistidas ou incluídas em exceções.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.context.document_loader import carregar_contexto_javal
@@ -63,10 +64,31 @@ def _montar_prompt(
     return "\n".join(partes)
 
 
-class AnthropicClient:
-    """Adaptador para a API da Anthropic (claude-*)."""
+def _remover_markdown(texto: str) -> str:
+    """Remove delimitadores de bloco de código Markdown do texto retornado pela LLM.
 
-    def __init__(self, api_key: str, model: str) -> None:
+    Padrão esperado: ```python ... ``` ou ``` ... ```.
+    Remove somente o bloco mais externo; não altera o conteúdo interno.
+    """
+    if not texto:
+        return texto
+    # Remove bloco de código com ou sem linguagem (python, py, etc.)
+    padrao = re.compile(r"^\s*```[a-zA-Z]*\n?(.*?)\n?\s*```\s*$", re.DOTALL)
+    correspondencia = padrao.match(texto.strip())
+    if correspondencia:
+        return correspondencia.group(1)
+    return texto
+
+
+class AnthropicClient:
+    """Adaptador para a API da Anthropic (claude-*).
+
+    Configurado para esforço medium, conforme aprovado pelo orientador do TCC.
+    Claude Sonnet 5.5 usa raciocínio adaptativo por padrão; os blocos de
+    raciocínio (thinking) são filtrados — apenas o texto do código é retornado.
+    """
+
+    def __init__(self, api_key: str, model: str, effort: str = "medium") -> None:
         try:
             import anthropic as _anthropic
         except ImportError as exc:
@@ -75,6 +97,7 @@ class AnthropicClient:
             ) from exc
         self._client = _anthropic.Anthropic(api_key=api_key)
         self._model = model
+        self._effort = effort
 
     def generate(
         self,
@@ -86,28 +109,47 @@ class AnthropicClient:
         try:
             mensagem = self._client.messages.create(
                 model=self._model,
-                max_tokens=4096,
+                max_tokens=16000,
+                output_config={"effort": self._effort},
                 messages=[{"role": "user", "content": prompt}],
             )
         except Exception as exc:
-            # Não inclui a exceção original na mensagem para evitar vazar
-            # detalhes de autenticação presentes em algumas respostas de erro.
+            tipo = type(exc).__name__
+            # Não inclui a exceção original para evitar vazar detalhes de autenticação.
             raise RuntimeError(
-                f"Erro na chamada à API da Anthropic (modelo={self._model}): {type(exc).__name__}"
+                f"Erro na chamada à API da Anthropic (modelo={self._model}): {tipo}"
             ) from exc
 
-        texto = mensagem.content[0].text if mensagem.content else ""
+        # Extrai somente blocos de texto; ignora blocos thinking/redacted_thinking.
+        texto = ""
+        for bloco in mensagem.content:
+            if getattr(bloco, "type", None) == "text":
+                texto = bloco.text
+                break
+
+        # Tokens de entrada e saída (sem duplicar tokens de raciocínio).
+        # A Anthropic contabiliza thinking tokens dentro de output_tokens; não há
+        # campo separado para tokens de raciocínio no Sonnet 5.5 / Opus 5.5.
+        tokens_entrada = mensagem.usage.input_tokens
+        tokens_saida = mensagem.usage.output_tokens
+
         return {
-            "generated_tests": texto,
-            "input_tokens": mensagem.usage.input_tokens,
-            "output_tokens": mensagem.usage.output_tokens,
+            "generated_tests": _remover_markdown(texto),
+            "input_tokens": tokens_entrada,
+            "output_tokens": tokens_saida,
         }
 
 
 class GeminiClient:
-    """Adaptador para a API do Google Gemini."""
+    """Adaptador para a API do Google Gemini.
 
-    def __init__(self, api_key: str, model: str) -> None:
+    ATENÇÃO: o modelo "Gemini 3.8 Flash" aprovado pelo orientador não corresponde
+    a nenhum ID oficial conhecido. Confirme o ID correto antes das execuções oficiais.
+    O parâmetro `effort` é registrado nos metadados, mas a API Gemini não possui
+    um parâmetro equivalente direto; o comportamento padrão do modelo é utilizado.
+    """
+
+    def __init__(self, api_key: str, model: str, effort: str = "medium") -> None:
         try:
             import google.generativeai as genai
         except ImportError as exc:
@@ -118,6 +160,7 @@ class GeminiClient:
         genai.configure(api_key=api_key)
         self._modelo = genai.GenerativeModel(model)
         self._model_name = model
+        self._effort = effort
 
     def generate(
         self,
@@ -136,20 +179,20 @@ class GeminiClient:
         texto = resposta.text if hasattr(resposta, "text") else ""
         uso = getattr(resposta, "usage_metadata", None)
         return {
-            "generated_tests": texto,
+            "generated_tests": _remover_markdown(texto),
             "input_tokens": int(getattr(uso, "prompt_token_count", 0) or 0),
             "output_tokens": int(getattr(uso, "candidates_token_count", 0) or 0),
         }
 
 
 def criar_cliente(
-    provedor: str, api_key: str, model: str
+    provedor: str, api_key: str, model: str, effort: str = "medium"
 ) -> AnthropicClient | GeminiClient:
     """Instancia o cliente LLM para o provedor indicado."""
     if provedor == "anthropic":
-        return AnthropicClient(api_key=api_key, model=model)
+        return AnthropicClient(api_key=api_key, model=model, effort=effort)
     if provedor == "gemini":
-        return GeminiClient(api_key=api_key, model=model)
+        return GeminiClient(api_key=api_key, model=model, effort=effort)
     raise ValueError(
         f"Provedor desconhecido: {provedor!r}. Use 'anthropic' ou 'gemini'."
     )
