@@ -18,20 +18,12 @@ def _selecionar_opcao(opcoes: list[str], titulo: str) -> str:
 
 
 def _executar_experimento():
-    from app.config import MODELOS, obter_chave_api
+    from app.config import MODELOS, NUM_REPETICOES, obter_chave_api
     from app.experiment.runner import executar_experimento
     from app.llm import criar_cliente
     from app.tasks.task_loader import load_tasks
 
-    provedor = _selecionar_opcao(
-        list(MODELOS.keys()), "Provedores disponíveis"
-    )
-    model = MODELOS[provedor]
-    print(f"  Modelo selecionado: {model}")
-
-    estrategia = _selecionar_opcao(
-        ["single-shot", "agentic"], "Estratégias disponíveis"
-    )
+    estrategias = ["single-shot", "agentic"]
 
     print("\nCarregando tarefas...")
     try:
@@ -41,30 +33,37 @@ def _executar_experimento():
         return
     print(f"{len(tasks)} tarefa(s) carregada(s).")
 
-    try:
-        api_key = obter_chave_api(provedor)
-    except RuntimeError as exc:
-        print(f"\nConfiguração ausente: {exc}")
-        return
-
-    try:
-        client = criar_cliente(provedor, api_key, model)
-    except ImportError as exc:
-        print(f"\nDependência não instalada: {exc}")
-        return
-
-    print(f"\nExecutando {estrategia} com {model}...")
-    for task in tasks:
-        print(f"\n  [{task['id']}] {task['title']}")
+    total = len(MODELOS) * len(estrategias) * len(tasks) * NUM_REPETICOES
+    print(f"\nSerão realizadas {total} tentativas ({NUM_REPETICOES} repetições por combinação).")
+    clientes = {}
+    erros_cliente = {}
+    for provedor, model in MODELOS.items():
         try:
-            resultado = executar_experimento(task, client, model, estrategia)
-            print(
-                f"  ✓  tokens={resultado['total_tokens']} | "
-                f"custo={resultado['estimated_cost']} USD | "
-                f"duração={resultado['duration_seconds']:.2f}s"
-            )
+            clientes[model] = criar_cliente(provedor, obter_chave_api(provedor), model)
         except Exception as exc:
-            print(f"  ✗  Erro: {exc}")
+            erros_cliente[model] = str(exc)
+
+    realizadas = 0
+    for model in MODELOS.values():
+        for estrategia in estrategias:
+            for task in tasks:
+                for repeticao in range(1, NUM_REPETICOES + 1):
+                    realizadas += 1
+                    erro = erros_cliente.get(model)
+                    if erro:
+                        class ClienteIndisponivel:
+                            def generate(self, *args, **kwargs):
+                                raise RuntimeError(erro)
+                        client = ClienteIndisponivel()
+                    else:
+                        client = clientes[model]
+                    resultado = executar_experimento(
+                        task, client, model, estrategia, repetition=repeticao,
+                    )
+                    print(
+                        f"[{realizadas}/{total}] {task['id']} | {model} | {estrategia} | "
+                        f"repetição {repeticao}: {resultado['status']}"
+                    )
 
     print("\nExperimento concluído. Resultados salvos em results/")
 

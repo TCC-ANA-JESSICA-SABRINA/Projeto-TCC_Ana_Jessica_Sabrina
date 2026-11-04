@@ -158,21 +158,25 @@ class TestExecutarExperimento:
                 )
 
 
-    def test_erro_do_cliente_propagado(self):
+    def test_erro_do_cliente_registrado(self):
         class ClienteQueFalha:
             def generate(self, task, **kwargs):
                 raise RuntimeError("API indisponível")
 
         with TemporaryDirectory() as tmpdir:
-            with pytest.raises(RuntimeError, match="API indisponível"):
-                executar_experimento(
-                    task=TAREFA,
-                    client=ClienteQueFalha(),
-                    model=MODEL_TESTE,
-                    strategy_name="single-shot",
-                    diretorio_resultados=tmpdir,
-                    execute_tests=lambda _: {"success": True},
-                )
+            resultado = executar_experimento(
+                task=TAREFA, client=ClienteQueFalha(), model=MODEL_TESTE,
+                strategy_name="single-shot", diretorio_resultados=tmpdir,
+                execute_tests=lambda _: {"success": True}, repetition=2,
+            )
+            assert resultado["status"] == "LLM_ERROR"
+            assert resultado["task_id"] == TAREFA["id"]
+            assert resultado["repetition"] == 2
+            assert "indispon" in resultado["error_message"]
+            import json
+            arquivos = list(Path(tmpdir).rglob("*.metadata.json"))
+            assert len(arquivos) == 1
+            assert json.loads(arquivos[0].read_text(encoding="utf-8"))["status"] == "LLM_ERROR"
 
 
 class TestConfig:

@@ -1,0 +1,17 @@
+{
+  "experiment_id": "15cc6514f8e74c89922597d2f0a30d53",
+  "task_id": "TASK-002",
+  "model": "claude-haiku-4-5-20251001",
+  "strategy": "single-shot",
+  "duration_seconds": 0.00011849985457956791,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "total_tokens": 0,
+  "estimated_cost": "0",
+  "repetition": 1,
+  "status": "LLM_ERROR",
+  "error_message": "Variável de ambiente ANTHROPIC_API_KEY não configurada. Copie .env.example para .env e preencha a chave antes de executar.",
+  "provider": "claude",
+  "complexity": "media",
+  "generated_tests_file": null
+}

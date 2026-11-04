@@ -31,6 +31,7 @@ class AgenticStrategy(BaseStrategy):
         chamadas = []
         feedback = None
         testes = None
+        resultado_execucao = None
 
         for _ in range(self.max_iterations):
             inicio_chamada = perf_counter()
@@ -62,4 +63,6 @@ class AgenticStrategy(BaseStrategy):
             "iterations": len(chamadas),
             "calls": chamadas,
             "duration_seconds": perf_counter() - inicio,
+            "execution_success": resultado_execucao.get("success", False),
+            "execution_error": resultado_execucao.get("error"),
         }

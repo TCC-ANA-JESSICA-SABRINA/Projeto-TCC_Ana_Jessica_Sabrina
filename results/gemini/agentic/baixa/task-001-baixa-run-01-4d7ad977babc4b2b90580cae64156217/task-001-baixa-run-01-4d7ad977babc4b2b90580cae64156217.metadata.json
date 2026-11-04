@@ -1,0 +1,17 @@
+{
+  "experiment_id": "4d7ad977babc4b2b90580cae64156217",
+  "task_id": "TASK-001",
+  "model": "gemini-1.5-flash",
+  "strategy": "agentic",
+  "duration_seconds": 0.00033299997448921204,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "total_tokens": 0,
+  "estimated_cost": "0",
+  "repetition": 1,
+  "status": "LLM_ERROR",
+  "error_message": "Variável de ambiente GEMINI_API_KEY não configurada. Copie .env.example para .env e preencha a chave antes de executar.",
+  "provider": "gemini",
+  "complexity": "baixa",
+  "generated_tests_file": null
+}

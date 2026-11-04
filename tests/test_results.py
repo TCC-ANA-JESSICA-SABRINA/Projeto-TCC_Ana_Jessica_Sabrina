@@ -41,7 +41,11 @@ class TestResultados(unittest.TestCase):
         return registros
 
     def esperado(self):
-        return {**self.registro, "estimated_cost": str(self.registro["estimated_cost"])}
+        return {
+            **dict.fromkeys(CAMPOS),
+            **self.registro,
+            "estimated_cost": str(self.registro["estimated_cost"]),
+        }
 
     def test_json_completo(self):
         original = self.registro.copy()

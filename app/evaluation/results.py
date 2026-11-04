@@ -11,7 +11,7 @@ from uuid import uuid4
 CAMPOS = (
     "experiment_id", "task_id", "model", "strategy", "duration_seconds",
     "input_tokens", "output_tokens", "total_tokens", "estimated_cost",
-    "generated_tests",
+    "generated_tests", "repetition", "status", "error_message",
 )
 
 
@@ -24,12 +24,20 @@ def _preparar(resultado):
     for campo, valor in registro.items():
         if isinstance(valor, str) and valor == "":
             registro[campo] = None
-    for campo in ("experiment_id", "task_id", "model", "strategy", "generated_tests"):
+    for campo in ("experiment_id", "task_id", "model", "strategy", "generated_tests", "status", "error_message"):
         valor = registro[campo]
         if valor is not None and not isinstance(valor, str):
             raise TypeError(f"{campo} deve ser texto ou None.")
     if registro["strategy"] not in (None, "single-shot", "agentic"):
         raise ValueError("strategy deve ser single-shot ou agentic.")
+    if registro["status"] not in (None, "SUCCESS", "LLM_ERROR", "EXECUTION_ERROR", "TIMEOUT"):
+        raise ValueError("status inválido.")
+    if registro["repetition"] is not None and (
+        isinstance(registro["repetition"], bool)
+        or not isinstance(registro["repetition"], int)
+        or registro["repetition"] < 1
+    ):
+        raise ValueError("repetition deve ser inteiro positivo ou None.")
     for campo in ("input_tokens", "output_tokens", "total_tokens"):
         valor = registro[campo]
         if valor is not None:
@@ -138,8 +146,6 @@ def salvar_execucao_organizada(resultado, tarefa, diretorio="results") -> Path:
 
     registro = _preparar(resultado)
     gerado = registro["generated_tests"]
-    if gerado is None:
-        raise ValueError("generated_tests ? obrigat?rio para salvar a execu??o.")
 
     def slug(valor):
         texto = unicodedata.normalize("NFKD", str(valor or "desconhecido"))
@@ -159,21 +165,17 @@ def salvar_execucao_organizada(resultado, tarefa, diretorio="results") -> Path:
     base = Path(diretorio) / provedor / slug(registro["strategy"]) / complexidade
     base.mkdir(parents=True, exist_ok=True)
 
-    repeticao = 1
-    while True:
-        nome_base = f"{task_slug}-{complexidade}-run-{repeticao:02d}"
-        pasta = base / nome_base
-        try:
-            pasta.mkdir()
-            break
-        except FileExistsError:
-            repeticao += 1
-
+    repeticao = registro["repetition"] or 1
+    nome_base = f"{task_slug}-{complexidade}-run-{repeticao:02d}"
     nome = f"{nome_base}-{registro['experiment_id']}"
+    pasta = base / nome
+    pasta.mkdir()
     try:
-        texto_path = pasta / f"{nome}.txt"
-        with texto_path.open("x", encoding="utf-8", newline="") as arquivo:
-            arquivo.write(gerado)
+        texto_path = None
+        if gerado is not None:
+            texto_path = pasta / f"{nome}.txt"
+            with texto_path.open("x", encoding="utf-8", newline="") as arquivo:
+                arquivo.write(gerado)
         metadados = {
             campo: valor for campo, valor in registro.items()
             if campo != "generated_tests"
@@ -182,7 +184,7 @@ def salvar_execucao_organizada(resultado, tarefa, diretorio="results") -> Path:
             "provider": provedor,
             "complexity": complexidade,
             "repetition": repeticao,
-            "generated_tests_file": texto_path.name,
+            "generated_tests_file": texto_path.name if texto_path else None,
         })
         with (pasta / f"{nome}.metadata.json").open(
             "x", encoding="utf-8", newline=""
