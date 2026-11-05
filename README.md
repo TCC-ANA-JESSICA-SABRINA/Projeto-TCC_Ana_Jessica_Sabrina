@@ -27,8 +27,6 @@ As tarefas experimentais são cadastradas em [`experiments/tasks.json`](experime
 
 O programa permite selecionar o provedor, a estratégia e uma tarefa específica ou todas as tarefas cadastradas. O número planejado de execuções é calculado a partir das combinações selecionadas de modelos, estratégias e tarefas, multiplicadas pelo número de repetições definido em `app/config.py`. Portanto, esse total pode mudar conforme o conteúdo de `experiments/tasks.json` e as seleções feitas ao iniciar o experimento.
 
-No artigo, o planejamento experimental descrito considera três tarefas, dois modelos, duas estratégias e três repetições independentes, totalizando **36 execuções planejadas**. Esse número corresponde ao desenho do estudo; não é um total fixo imposto pelo programa.
-
 A estratégia agentic tem limite configurado de três iterações por experimento. As execuções usam as configurações de modelo e esforço definidas em `app/config.py`.
 
 ## Avaliação
